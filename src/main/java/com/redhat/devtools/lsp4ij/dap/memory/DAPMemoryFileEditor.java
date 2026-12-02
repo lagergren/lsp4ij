@@ -28,7 +28,9 @@ import com.intellij.openapi.util.UserDataHolderBase;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.ui.ScrollPaneFactory;
 import com.intellij.ui.components.JBLabel;
+import com.intellij.ui.components.JBTextField;
 import com.intellij.ui.table.JBTable;
+import com.intellij.util.concurrency.AppExecutorUtil;
 import com.intellij.util.ui.JBUI;
 import com.intellij.util.ui.UIUtil;
 import com.intellij.xdebugger.XDebugSessionListener;
@@ -40,9 +42,11 @@ import org.jetbrains.annotations.Nullable;
 import org.eclipse.lsp4j.debug.InvalidatedAreas;
 import org.jetbrains.annotations.TestOnly;
 
+import javax.swing.DefaultCellEditor;
 import javax.swing.JComponent;
 import javax.swing.JPanel;
 import javax.swing.JTable;
+import javax.swing.JTextField;
 import javax.swing.JViewport;
 import javax.swing.table.DefaultTableCellRenderer;
 import java.awt.BorderLayout;
@@ -53,7 +57,9 @@ import java.awt.Point;
 import java.awt.Rectangle;
 import java.beans.PropertyChangeListener;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.IntStream;
 
 import static com.redhat.devtools.lsp4ij.dap.memory.MemoryTableModel.ADDRESS_COLUMN;
@@ -79,6 +85,9 @@ public class DAPMemoryFileEditor extends UserDataHolderBase implements FileEdito
     private final @NotNull MemoryTableModel model;
     private final @NotNull JBTable table;
     private final @NotNull JBLabel status = new JBLabel();
+    private final @NotNull JBLabel readOnly = new JBLabel();
+    // The offsets of the bytes whose writes are done, for the tests
+    private final @NotNull List<Integer> written = new CopyOnWriteArrayList<>();
     private final @NotNull JPanel component = new JPanel(new BorderLayout());
     private final @NotNull CompletableFuture<Void> referenceShown = new CompletableFuture<>();
     private volatile boolean disposed;
@@ -94,16 +103,47 @@ public class DAPMemoryFileEditor extends UserDataHolderBase implements FileEdito
         var toolbar = ActionManager.getInstance().createActionToolbar("DAPMemoryView", actions, true);
         toolbar.setTargetComponent(table);
         status.setBorder(JBUI.Borders.empty(0, 8));
+        readOnly.setBorder(JBUI.Borders.empty(0, 8));
+        readOnly.setForeground(UIUtil.getContextHelpForeground());
         var north = new JPanel(new BorderLayout());
         north.add(toolbar.getComponent(), BorderLayout.WEST);
         north.add(status, BorderLayout.CENTER);
+        north.add(readOnly, BorderLayout.EAST);
         component.add(north, BorderLayout.NORTH);
         var scrollPane = ScrollPaneFactory.createScrollPane(table);
         // A read whose page is scrolled out of view is cancelled
         scrollPane.getViewport().addChangeListener(e -> retainShownPages(table.getVisibleRect()));
         component.add(scrollPane, BorderLayout.CENTER);
         followTheSession();
+        if (file.getClient() != null && file.getClient().isSupportsWriteMemoryRequest()) {
+            model.setWriter(this::write);
+        } else {
+            readOnly.setText(DAPBundle.message("dap.memory.read.only"));
+        }
         showReference();
+    }
+
+    /**
+     * Writes the given byte with 'writeMemory', all of it or nothing ({@code allowPartial: false}): a byte which the
+     * debug adapter can't write is refused, and its error shows. Then the page of the byte is read again, and the
+     * Variables view asks for its values again, since the debug adapter is not to send an event for its own write.
+     */
+    private void write(int offset, byte value) {
+        var client = file.getClient();
+        if (client == null) {
+            return;
+        }
+        CompletableFuture.supplyAsync(() -> client.writeMemory(file.getMemoryReference(), offset, new byte[]{value}, false),
+                        AppExecutorUtil.getAppExecutorService())
+                .thenCompose(response -> response)
+                .whenComplete((response, error) -> onEdt(() -> {
+                    status.setText(error != null ?
+                            DAPBundle.message("dap.memory.write.failed", MemoryPageCache.messageOf(error)) : "");
+                    cache.invalidate(offset, offset + 1);
+                    table.repaint();
+                    client.getSession().rebuildViews();
+                    written.add(offset);
+                }));
     }
 
     /**
@@ -302,6 +342,7 @@ public class DAPMemoryFileEditor extends UserDataHolderBase implements FileEdito
             tableColumn.setMaxWidth(width);
         }
         table.setDefaultRenderer(Object.class, new MemoryCellRenderer());
+        table.setDefaultEditor(Object.class, new ByteCellEditor(font));
         return table;
     }
 
@@ -343,6 +384,43 @@ public class DAPMemoryFileEditor extends UserDataHolderBase implements FileEdito
             setBorder(JBUI.Borders.emptyLeft(gapBefore(column)));
             setToolTipText(model.getError(row));
             return this;
+        }
+    }
+
+    /**
+     * Edits a byte: two hexadecimal digits at most in a hexadecimal cell, or one ASCII character in an ASCII one. Other
+     * text is refused, with the error outline, and the cell stays in edition.
+     */
+    private static final class ByteCellEditor extends DefaultCellEditor {
+
+        private boolean hex;
+
+        ByteCellEditor(@NotNull Font font) {
+            super(new JBTextField());
+            var field = (JBTextField) getComponent();
+            field.setFont(font);
+            field.setHorizontalAlignment(JTextField.CENTER);
+            // The outline of the cell being typed in
+            field.setBorder(JBUI.Borders.customLine(JBUI.CurrentTheme.Focus.focusColor(), 1));
+        }
+
+        @Override
+        public Component getTableCellEditorComponent(JTable table, Object value, boolean isSelected, int row, int column) {
+            hex = column < FIRST_ASCII_COLUMN;
+            var field = (JBTextField) super.getTableCellEditorComponent(table, value, isSelected, row, column);
+            field.putClientProperty("JComponent.outline", null);
+            field.selectAll();
+            return field;
+        }
+
+        @Override
+        public boolean stopCellEditing() {
+            var field = (JBTextField) getComponent();
+            if (MemoryTableModel.parse(field.getText(), hex) == null) {
+                field.putClientProperty("JComponent.outline", "error");
+                return false;
+            }
+            return super.stopCellEditing();
         }
     }
 
@@ -442,6 +520,36 @@ public class DAPMemoryFileEditor extends UserDataHolderBase implements FileEdito
     @TestOnly
     public @NotNull String getStatusText() {
         return status.getText();
+    }
+
+    /**
+     * Returns the offsets of the bytes whose writes are done, failed or not.
+     *
+     * @return the offsets of the bytes whose writes are done.
+     */
+    @TestOnly
+    public @NotNull List<Integer> getWritten() {
+        return written;
+    }
+
+    /**
+     * Returns the table of the bytes.
+     *
+     * @return the table of the bytes.
+     */
+    @TestOnly
+    public @NotNull JBTable getTable() {
+        return table;
+    }
+
+    /**
+     * Returns what the view says when it is read-only.
+     *
+     * @return what the view says when it is read-only, or an empty text.
+     */
+    @TestOnly
+    public @NotNull String getReadOnlyText() {
+        return readOnly.getText();
     }
 
     @Override

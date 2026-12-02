@@ -112,6 +112,7 @@ public class MemoryServer implements IDebugProtocolServer {
     private final AtomicBoolean referencesPerStop = new AtomicBoolean();
     // The number of times the program stopped
     private final AtomicInteger stops = new AtomicInteger();
+    private final AtomicBoolean refuseWrites = new AtomicBoolean();
     private volatile IDebugProtocolClient client;
 
     public MemoryServer(boolean supportsReadMemory, boolean supportsWriteMemory) throws IOException {
@@ -198,6 +199,13 @@ public class MemoryServer implements IDebugProtocolServer {
      */
     public void holdReads() {
         holdReads.set(true);
+    }
+
+    /**
+     * Refuses the 'writeMemory' requests from now on, as for memory which the program can't write.
+     */
+    public void refuseWrites() {
+        refuseWrites.set(true);
     }
 
     /**
@@ -405,7 +413,7 @@ public class MemoryServer implements IDebugProtocolServer {
         }
         long address = reference + (args.getOffset() != null ? args.getOffset() : 0);
         byte[] data = Base64.getDecoder().decode(args.getData());
-        int writable = (int) Math.max(0, Math.min(data.length, BASE + SIZE - address));
+        int writable = refuseWrites.get() ? 0 : (int) Math.max(0, Math.min(data.length, BASE + SIZE - address));
         if (writable < data.length && !Boolean.TRUE.equals(args.getAllowPartial())) {
             return CompletableFuture.failedFuture(new ResponseErrorException(
                     new ResponseError(ResponseErrorCode.InvalidRequest, "Cannot access memory at address " + reference(address + writable), null)));
