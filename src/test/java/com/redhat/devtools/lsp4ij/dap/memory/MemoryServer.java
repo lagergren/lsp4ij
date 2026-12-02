@@ -113,6 +113,7 @@ public class MemoryServer implements IDebugProtocolServer {
     // The number of times the program stopped
     private final AtomicInteger stops = new AtomicInteger();
     private final AtomicBoolean refuseWrites = new AtomicBoolean();
+    private final AtomicBoolean evaluateAddresses = new AtomicBoolean(true);
     private volatile IDebugProtocolClient client;
 
     public MemoryServer(boolean supportsReadMemory, boolean supportsWriteMemory) throws IOException {
@@ -199,6 +200,13 @@ public class MemoryServer implements IDebugProtocolServer {
      */
     public void holdReads() {
         holdReads.set(true);
+    }
+
+    /**
+     * Refuses to evaluate an address from now on, as a debug adapter whose language has no such expression.
+     */
+    public void refuseAddressEvaluation() {
+        evaluateAddresses.set(false);
     }
 
     /**
@@ -369,7 +377,7 @@ public class MemoryServer implements IDebugProtocolServer {
         if ("buf".equals(expression)) {
             response.setResult("\"" + new String(get(BUF, 13), StandardCharsets.US_ASCII) + "\"");
             response.setMemoryReference(getBufReference());
-        } else if (expression.startsWith("0x")) {
+        } else if (expression.startsWith("0x") && evaluateAddresses.get()) {
             // An address, which is its own memory reference
             response.setResult(expression);
             response.setMemoryReference(expression);
