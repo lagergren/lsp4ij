@@ -45,7 +45,7 @@ public class DAPViewMemoryAction extends AnAction implements DumbAware {
         }
         String memoryReference = value.getVariable().getMemoryReference();
         if (memoryReference != null) {
-            DAPMemoryFile.open(project, value.getClient(), value.getName(), memoryReference);
+            DAPMemoryFile.open(project, value.getClient(), value.getName(), memoryReference, value.getExpression());
         }
     }
 

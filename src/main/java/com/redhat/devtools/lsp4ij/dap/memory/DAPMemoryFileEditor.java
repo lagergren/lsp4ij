@@ -17,6 +17,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ModalityState;
+import com.intellij.openapi.diff.DiffColors;
 import com.intellij.openapi.editor.colors.EditorColors;
 import com.intellij.openapi.editor.colors.EditorColorsManager;
 import com.intellij.openapi.editor.colors.EditorFontType;
@@ -30,9 +31,13 @@ import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.table.JBTable;
 import com.intellij.util.ui.JBUI;
 import com.intellij.util.ui.UIUtil;
+import com.intellij.xdebugger.XDebugSessionListener;
 import com.redhat.devtools.lsp4ij.dap.DAPBundle;
+import com.redhat.devtools.lsp4ij.dap.client.DAPStackFrame;
+import org.eclipse.lsp4j.debug.EvaluateArgumentsContext;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.eclipse.lsp4j.debug.InvalidatedAreas;
 import org.jetbrains.annotations.TestOnly;
 
 import javax.swing.JComponent;
@@ -45,8 +50,11 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Font;
 import java.awt.Point;
+import java.awt.Rectangle;
 import java.beans.PropertyChangeListener;
+import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.IntStream;
 
 import static com.redhat.devtools.lsp4ij.dap.memory.MemoryTableModel.ADDRESS_COLUMN;
 import static com.redhat.devtools.lsp4ij.dap.memory.MemoryTableModel.BYTES_PER_ROW;
@@ -57,6 +65,12 @@ import static com.redhat.devtools.lsp4ij.dap.memory.MemoryTableModel.FIRST_HEX_C
  * The editor of a Memory view (#2112): a table of the memory around a memory reference, a row of 16 bytes at a time,
  * in hexadecimal and in ASCII, which reads its pages with 'readMemory' as it shows them. It opens on the row of the
  * memory reference.
+ * <p>
+ * While the program runs, the view greys out and reads nothing; at the next stop, it reads again the pages that it
+ * shows, and marks the bytes that changed. A 'memory' event of its memory reference reads again the pages that it
+ * names, and an 'invalidated' event of all the areas all the pages. A read whose page is scrolled out of view is
+ * cancelled.
+ * </p>
  */
 public class DAPMemoryFileEditor extends UserDataHolderBase implements FileEditor {
 
@@ -68,21 +82,165 @@ public class DAPMemoryFileEditor extends UserDataHolderBase implements FileEdito
     private final @NotNull JPanel component = new JPanel(new BorderLayout());
     private final @NotNull CompletableFuture<Void> referenceShown = new CompletableFuture<>();
     private volatile boolean disposed;
+    // The memory reference which asking for the expression again gave, for the tests
+    private final @NotNull CompletableFuture<String> referenceAskedAgain = new CompletableFuture<>();
 
     public DAPMemoryFileEditor(@NotNull DAPMemoryFile file) {
         this.file = file;
-        this.cache = new MemoryPageCache(file.getClient(), file.getMemoryReference(), this::pageRead);
+        this.cache = new MemoryPageCache(file.getClient(), file::getMemoryReference, this::pageRead);
         this.model = new MemoryTableModel(cache);
         this.table = createTable(model);
         var actions = new DefaultActionGroup(new RefreshAction());
         var toolbar = ActionManager.getInstance().createActionToolbar("DAPMemoryView", actions, true);
         toolbar.setTargetComponent(table);
+        status.setBorder(JBUI.Borders.empty(0, 8));
         var north = new JPanel(new BorderLayout());
         north.add(toolbar.getComponent(), BorderLayout.WEST);
         north.add(status, BorderLayout.CENTER);
         component.add(north, BorderLayout.NORTH);
-        component.add(ScrollPaneFactory.createScrollPane(table), BorderLayout.CENTER);
+        var scrollPane = ScrollPaneFactory.createScrollPane(table);
+        // A read whose page is scrolled out of view is cancelled
+        scrollPane.getViewport().addChangeListener(e -> retainShownPages(table.getVisibleRect()));
+        component.add(scrollPane, BorderLayout.CENTER);
+        followTheSession();
         showReference();
+    }
+
+    /**
+     * Follows the debug session: its stops, its runs and its end, and the 'memory' and 'invalidated' events of its
+     * debug adapter.
+     */
+    private void followTheSession() {
+        var client = file.getClient();
+        if (client == null) {
+            ended();
+            return;
+        }
+        client.getSession().addSessionListener(new XDebugSessionListener() {
+            @Override
+            public void sessionPaused() {
+                onEdt(DAPMemoryFileEditor.this::stopped);
+            }
+
+            @Override
+            public void sessionResumed() {
+                onEdt(DAPMemoryFileEditor.this::running);
+            }
+
+            @Override
+            public void sessionStopped() {
+                onEdt(DAPMemoryFileEditor.this::ended);
+            }
+        }, this);
+        client.addMemoryListener(event -> {
+            // As VS Code, which compares the memory references only
+            if (file.getMemoryReference().equals(event.getMemoryReference())) {
+                int from = event.getOffset();
+                int to = from + event.getCount();
+                onEdt(() -> {
+                    cache.invalidate(from, to);
+                    table.repaint();
+                });
+            }
+        }, this);
+        client.addInvalidatedListener(event -> {
+            // The areas don't name memory: all of them, or none, read the memory again
+            var areas = event.getAreas();
+            if (areas == null || areas.length == 0 || Arrays.asList(areas).contains(InvalidatedAreas.ALL)) {
+                onEdt(() -> {
+                    if (!model.isRunning()) {
+                        cache.invalidateAll();
+                        table.repaint();
+                    }
+                });
+            }
+        }, this);
+    }
+
+    private void stopped() {
+        cache.stop();
+        model.setRunning(false);
+        status.setText("");
+        table.repaint();
+        // The page of the memory reference first, which tells whether the memory reference still reads
+        cache.page(0).whenComplete((page, error) -> onEdt(() -> {
+            if (error == null && cache.isReferenceLost()) {
+                askForTheMemoryReferenceAgain();
+            }
+        }));
+    }
+
+    /**
+     * Asks the debug adapter for the expression of the view again, when its memory reference no longer reads, as one
+     * of vscode-js-debug, which is valid only until the program continues: its value gives the memory reference that
+     * the view shows from now on. The view says that its memory is lost when it has no expression, or when the value
+     * of its expression has no other memory reference.
+     */
+    private void askForTheMemoryReferenceAgain() {
+        var client = file.getClient();
+        String expression = file.getExpression();
+        if (client == null || expression == null) {
+            status.setText(DAPBundle.message("dap.memory.reference.lost"));
+            return;
+        }
+        Integer frameId = client.getSession().getCurrentStackFrame() instanceof DAPStackFrame frame ? frame.getFrameId() : null;
+        client.evaluate(expression, frameId, EvaluateArgumentsContext.WATCH)
+                .whenComplete((response, error) -> onEdt(() -> {
+                    if (model.isRunning()) {
+                        return;
+                    }
+                    String memoryReference = error == null && response != null ? response.getMemoryReference() : null;
+                    if (memoryReference == null || memoryReference.equals(file.getMemoryReference())) {
+                        status.setText(DAPBundle.message("dap.memory.reference.lost"));
+                        return;
+                    }
+                    file.setMemoryReference(memoryReference);
+                    cache.forgetReads();
+                    table.repaint();
+                    referenceAskedAgain.complete(memoryReference);
+                }));
+    }
+
+    private void running() {
+        cache.run();
+        model.setRunning(true);
+        status.setText(DAPBundle.message("dap.memory.running"));
+        table.repaint();
+    }
+
+    private void ended() {
+        cache.run();
+        model.setRunning(true);
+        status.setText(DAPBundle.message("dap.memory.ended"));
+        table.repaint();
+    }
+
+    /**
+     * Cancels the reads of the pages which the given rectangle of the table doesn't show.
+     */
+    private void retainShownPages(@NotNull Rectangle shown) {
+        // Until the view shows the memory reference, it shows the first rows, whose pages it doesn't read: the read of
+        // the page of the memory reference, which it waits for, is kept
+        if (shown.height <= 0 || !referenceShown.isDone()) {
+            return;
+        }
+        int first = Math.max(0, table.rowAtPoint(new Point(0, shown.y)));
+        int last = table.rowAtPoint(new Point(0, shown.y + shown.height - 1));
+        retainPages(first, last >= 0 ? last : model.getRowCount() - 1);
+    }
+
+    private void retainPages(int firstRow, int lastRow) {
+        int firstPage = Math.floorDiv(model.getRowOffset(firstRow), MemoryPage.SIZE);
+        int lastPage = Math.floorDiv(model.getRowOffset(lastRow) + BYTES_PER_ROW - 1, MemoryPage.SIZE);
+        cache.retain(IntStream.rangeClosed(firstPage, lastPage).boxed().toList());
+    }
+
+    private void onEdt(@NotNull Runnable runnable) {
+        ApplicationManager.getApplication().invokeLater(() -> {
+            if (!disposed) {
+                runnable.run();
+            }
+        }, ModalityState.any());
     }
 
     /**
@@ -111,11 +269,7 @@ public class DAPMemoryFileEditor extends UserDataHolderBase implements FileEdito
     }
 
     private void pageRead(int index) {
-        ApplicationManager.getApplication().invokeLater(() -> {
-            if (!disposed) {
-                model.pageRead(index);
-            }
-        }, ModalityState.any());
+        onEdt(() -> model.pageRead(index));
     }
 
     private @NotNull JBTable createTable(@NotNull MemoryTableModel model) {
@@ -173,10 +327,18 @@ public class DAPMemoryFileEditor extends UserDataHolderBase implements FileEdito
             setFont(table.getFont());
             setHorizontalAlignment(column == ADDRESS_COLUMN ? LEFT : CENTER);
             if (!isSelected) {
-                boolean quiet = column == ADDRESS_COLUMN || ".".equals(value) || "?".equals(value) || "??".equals(value);
+                // While the program runs, all the bytes are those of its last stop
+                boolean quiet = model.isRunning() || column == ADDRESS_COLUMN
+                        || ".".equals(value) || "?".equals(value) || "??".equals(value);
                 setForeground(quiet ? UIUtil.getContextHelpForeground() : table.getForeground());
-                Color reference = EditorColorsManager.getInstance().getGlobalScheme().getColor(EditorColors.CARET_ROW_COLOR);
-                setBackground(row == model.getReferenceRow() && reference != null ? reference : table.getBackground());
+                var scheme = EditorColorsManager.getInstance().getGlobalScheme();
+                Color reference = scheme.getColor(EditorColors.CARET_ROW_COLOR);
+                Color changed = scheme.getAttributes(DiffColors.DIFF_MODIFIED).getBackgroundColor();
+                if (model.isChanged(row, column) && changed != null) {
+                    setBackground(changed);
+                } else {
+                    setBackground(row == model.getReferenceRow() && reference != null ? reference : table.getBackground());
+                }
             }
             setBorder(JBUI.Borders.emptyLeft(gapBefore(column)));
             setToolTipText(model.getError(row));
@@ -219,9 +381,14 @@ public class DAPMemoryFileEditor extends UserDataHolderBase implements FileEdito
         }
 
         @Override
+        public void update(@NotNull AnActionEvent e) {
+            e.getPresentation().setEnabled(!model.isRunning());
+        }
+
+        @Override
         public void actionPerformed(@NotNull AnActionEvent e) {
-            cache.clear();
-            model.fireTableDataChanged();
+            cache.invalidateAll();
+            table.repaint();
         }
     }
 
@@ -243,6 +410,38 @@ public class DAPMemoryFileEditor extends UserDataHolderBase implements FileEdito
     @TestOnly
     public @NotNull CompletableFuture<Void> getReferenceShown() {
         return referenceShown;
+    }
+
+    /**
+     * Returns a future which completes with the memory reference that asking for the expression of the view again
+     * gave, once it did.
+     *
+     * @return a future which completes with the memory reference that asking for the expression again gave.
+     */
+    @TestOnly
+    public @NotNull CompletableFuture<String> getReferenceAskedAgain() {
+        return referenceAskedAgain;
+    }
+
+    /**
+     * Shows the given rows, as scrolling to them does: the reads of the pages that they don't show are cancelled.
+     *
+     * @param firstRow the first row shown.
+     * @param lastRow  the last row shown.
+     */
+    @TestOnly
+    public void showRows(int firstRow, int lastRow) {
+        retainPages(firstRow, lastRow);
+    }
+
+    /**
+     * Returns what the view says beside its toolbar, as that the program runs.
+     *
+     * @return the status of the view.
+     */
+    @TestOnly
+    public @NotNull String getStatusText() {
+        return status.getText();
     }
 
     @Override

@@ -27,7 +27,6 @@ import org.jetbrains.annotations.NotNull;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.List;
-import java.util.stream.IntStream;
 
 import static com.redhat.devtools.lsp4ij.dap.memory.MemoryServer.BUF_REFERENCE;
 import static com.redhat.devtools.lsp4ij.dap.memory.MemoryServer.END_REFERENCE;
@@ -70,7 +69,7 @@ public class DAPMemoryViewSessionTest extends DAPMemorySessionTestCase {
 
     public void testTheViewShowsTheBytesAroundTheMemoryReference() throws Exception {
         debug(true, true);
-        var model = open(BUF_REFERENCE);
+        var model = openView(BUF_REFERENCE).getModel();
         int row = model.getReferenceRow();
 
         assertEquals(List.of(
@@ -82,7 +81,7 @@ public class DAPMemoryViewSessionTest extends DAPMemorySessionTestCase {
 
     public void testThePagesAreReadAsTheViewShowsThem() throws Exception {
         debug(true, true);
-        var model = open(BUF_REFERENCE);
+        var model = openView(BUF_REFERENCE).getModel();
         int row = model.getReferenceRow();
 
         // The row before that of buf is in the page before its own
@@ -95,7 +94,7 @@ public class DAPMemoryViewSessionTest extends DAPMemorySessionTestCase {
 
     public void testTheBytesPastTheReadableMemoryAreUnreadable() throws Exception {
         debug(true, true);
-        var model = open(END_REFERENCE);
+        var model = openView(END_REFERENCE).getModel();
         int row = model.getReferenceRow();
 
         assertEquals(List.of(
@@ -107,34 +106,12 @@ public class DAPMemoryViewSessionTest extends DAPMemorySessionTestCase {
     public void testTheBytesBeforeAnAddressOfZeroShowTheirOffset() throws Exception {
         debug(true, true);
         // As vscode-js-debug numbers the bytes of a buffer from 0
-        var model = open(MemoryServer.reference(MemoryServer.BASE));
+        var model = openView(MemoryServer.reference(MemoryServer.BASE)).getModel();
         model.setReferenceAddress(BigInteger.ZERO);
         int row = model.getReferenceRow();
 
         assertTrue(model.getRowText(row - 1), model.getRowText(row - 1).startsWith("-0x0010 "));
         assertTrue(model.getRowText(row), model.getRowText(row).startsWith("0000000000000000 "));
-    }
-
-    /**
-     * Opens the Memory view of the given memory reference, and returns its rows once it shows the memory reference.
-     */
-    private @NotNull MemoryTableModel open(@NotNull String memoryReference) {
-        var file = DAPMemoryFile.open(getProject(), client(), "buf", memoryReference);
-        var editor = new DAPMemoryFileEditor(file);
-        Disposer.register(getTestRootDisposable(), editor);
-        await("the row of the memory reference", editor.getReferenceShown());
-        return editor.getModel();
-    }
-
-    /**
-     * Returns the given rows as text, once their bytes are read.
-     */
-    private @NotNull List<String> rows(@NotNull MemoryTableModel model, int first, int last) {
-        for (int row = first; row <= last; row++) {
-            int read = row;
-            await("the bytes of the row " + row, () -> model.isRead(read));
-        }
-        return IntStream.rangeClosed(first, last).mapToObj(model::getRowText).toList();
     }
 
     /**

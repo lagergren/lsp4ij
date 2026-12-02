@@ -25,16 +25,26 @@ import java.util.Arrays;
  * The file of a Memory view (#2112): the memory around a memory reference of a debug session, which its editor,
  * {@link DAPMemoryFileEditor}, shows. The file keeps the client of the session weakly, so that a tab left open doesn't
  * keep a session that ended.
+ * <p>
+ * It also keeps the expression which gave the memory reference, if any: a debug adapter such as vscode-js-debug gives
+ * memory references which are valid only until the program continues, and the view asks for the expression again
+ * when its memory reference no longer reads, which then becomes the memory reference of the file.
+ * </p>
  */
 public final class DAPMemoryFile extends LightVirtualFile {
 
     private final @NotNull Reference<DAPClient> client;
-    private final @NotNull String memoryReference;
+    private final @Nullable String expression;
+    private volatile @NotNull String memoryReference;
 
-    private DAPMemoryFile(@NotNull String name, @NotNull DAPClient client, @NotNull String memoryReference) {
+    private DAPMemoryFile(@NotNull String name,
+                          @NotNull DAPClient client,
+                          @NotNull String memoryReference,
+                          @Nullable String expression) {
         super(name + " · " + memoryReference, DAPMemoryFileType.INSTANCE, "");
         this.client = new WeakReference<>(client);
         this.memoryReference = memoryReference;
+        this.expression = expression;
         setWritable(false);
     }
 
@@ -46,12 +56,15 @@ public final class DAPMemoryFile extends LightVirtualFile {
      * @param client          the client of the debug session.
      * @param name            the name of the value whose memory it is, as its tab shows it.
      * @param memoryReference the memory reference.
+     * @param expression      the expression which gives the memory reference, which the view asks for again when the
+     *                        memory reference no longer reads, or null.
      * @return the file of the Memory view.
      */
     public static @NotNull DAPMemoryFile open(@NotNull Project project,
                                               @NotNull DAPClient client,
                                               @NotNull String name,
-                                              @NotNull String memoryReference) {
+                                              @NotNull String memoryReference,
+                                              @Nullable String expression) {
         var manager = FileEditorManager.getInstance(project);
         var file = Arrays.stream(manager.getOpenFiles())
                 .filter(open -> open instanceof DAPMemoryFile memory
@@ -59,7 +72,7 @@ public final class DAPMemoryFile extends LightVirtualFile {
                         && memory.getMemoryReference().equals(memoryReference))
                 .map(DAPMemoryFile.class::cast)
                 .findFirst()
-                .orElseGet(() -> new DAPMemoryFile(name, client, memoryReference));
+                .orElseGet(() -> new DAPMemoryFile(name, client, memoryReference, expression));
         manager.openFile(file, true);
         return file;
     }
@@ -80,5 +93,21 @@ public final class DAPMemoryFile extends LightVirtualFile {
      */
     public @NotNull String getMemoryReference() {
         return memoryReference;
+    }
+
+    /**
+     * Sets the memory reference which the view shows, which asking for its expression again gave.
+     */
+    void setMemoryReference(@NotNull String memoryReference) {
+        this.memoryReference = memoryReference;
+    }
+
+    /**
+     * Returns the expression which gives the memory reference, or null.
+     *
+     * @return the expression which gives the memory reference, or null.
+     */
+    public @Nullable String getExpression() {
+        return expression;
     }
 }

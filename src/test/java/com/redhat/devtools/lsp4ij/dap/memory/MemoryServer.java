@@ -20,6 +20,7 @@ import org.eclipse.lsp4j.debug.DisconnectArguments;
 import org.eclipse.lsp4j.debug.EvaluateArguments;
 import org.eclipse.lsp4j.debug.EvaluateResponse;
 import org.eclipse.lsp4j.debug.InitializeRequestArguments;
+import org.eclipse.lsp4j.debug.InvalidatedEventArguments;
 import org.eclipse.lsp4j.debug.MemoryEventArguments;
 import org.eclipse.lsp4j.debug.ReadMemoryArguments;
 import org.eclipse.lsp4j.debug.ReadMemoryResponse;
@@ -60,6 +61,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * A DAP server of a C program stopped in 'main', with one thread, whose locals are 'buf', a {@code char[16]} with
@@ -107,6 +109,9 @@ public class MemoryServer implements IDebugProtocolServer {
     private final List<WriteMemoryArguments> writes = new CopyOnWriteArrayList<>();
     private final List<Integer> cancels = new CopyOnWriteArrayList<>();
     private final AtomicBoolean holdReads = new AtomicBoolean();
+    private final AtomicBoolean referencesPerStop = new AtomicBoolean();
+    // The number of times the program stopped
+    private final AtomicInteger stops = new AtomicInteger();
     private volatile IDebugProtocolClient client;
 
     public MemoryServer(boolean supportsReadMemory, boolean supportsWriteMemory) throws IOException {
@@ -174,6 +179,21 @@ public class MemoryServer implements IDebugProtocolServer {
     }
 
     /**
+     * Gives 'buf' a memory reference of its own at each stop from now on, which reads nothing once the program
+     * continued, as vscode-js-debug does: "buf@1" at the first stop, "buf@2" at the next one.
+     */
+    public void referencesPerStop() {
+        referencesPerStop.set(true);
+    }
+
+    /**
+     * Returns the memory reference of 'buf' at this stop.
+     */
+    public @NotNull String getBufReference() {
+        return referencesPerStop.get() ? "buf@" + stops.get() : BUF_REFERENCE;
+    }
+
+    /**
      * Holds the answers to the 'readMemory' requests from now on, as a debug adapter busy with a slow read does.
      */
     public void holdReads() {
@@ -236,7 +256,17 @@ public class MemoryServer implements IDebugProtocolServer {
         client.memory(event);
     }
 
+    /**
+     * Sends an 'invalidated' event of the given areas, or of all when none is given.
+     */
+    public void sendInvalidated(@NotNull String... areas) {
+        var event = new InvalidatedEventArguments();
+        event.setAreas(areas.length > 0 ? areas : null);
+        client.invalidated(event);
+    }
+
     private void stop(String reason) {
+        stops.incrementAndGet();
         var stopped = new StoppedEventArguments();
         stopped.setReason(reason);
         stopped.setThreadId(THREAD_ID);
@@ -304,7 +334,8 @@ public class MemoryServer implements IDebugProtocolServer {
         buf.setName("buf");
         buf.setValue("\"" + new String(get(BUF, 13), StandardCharsets.US_ASCII) + "\"");
         buf.setType("char[16]");
-        buf.setMemoryReference(BUF_REFERENCE);
+        buf.setMemoryReference(getBufReference());
+        buf.setEvaluateName("buf");
         var len = new Variable();
         len.setName("len");
         len.setValue(String.valueOf(get(BUF - 0x10, 1)[0]));
@@ -329,7 +360,7 @@ public class MemoryServer implements IDebugProtocolServer {
         String expression = args.getExpression();
         if ("buf".equals(expression)) {
             response.setResult("\"" + new String(get(BUF, 13), StandardCharsets.US_ASCII) + "\"");
-            response.setMemoryReference(BUF_REFERENCE);
+            response.setMemoryReference(getBufReference());
         } else if (expression.startsWith("0x")) {
             // An address, which is its own memory reference
             response.setResult(expression);
@@ -348,8 +379,12 @@ public class MemoryServer implements IDebugProtocolServer {
             // never answered: a 'cancel' ends it
             return new CompletableFuture<>();
         }
-        long address = Long.parseUnsignedLong(args.getMemoryReference().substring(2), 16)
-                + (args.getOffset() != null ? args.getOffset() : 0);
+        Long reference = addressOf(args.getMemoryReference());
+        if (reference == null) {
+            // A memory reference of a stop before, which reads nothing
+            return CompletableFuture.completedFuture(new ReadMemoryResponse());
+        }
+        long address = reference + (args.getOffset() != null ? args.getOffset() : 0);
         int readable = (int) Math.max(0, Math.min(args.getCount(), BASE + SIZE - address));
         var response = new ReadMemoryResponse();
         response.setAddress(reference(address));
@@ -363,8 +398,12 @@ public class MemoryServer implements IDebugProtocolServer {
     @Override
     public CompletableFuture<WriteMemoryResponse> writeMemory(WriteMemoryArguments args) {
         writes.add(args);
-        long address = Long.parseUnsignedLong(args.getMemoryReference().substring(2), 16)
-                + (args.getOffset() != null ? args.getOffset() : 0);
+        Long reference = addressOf(args.getMemoryReference());
+        if (reference == null) {
+            return CompletableFuture.failedFuture(new ResponseErrorException(
+                    new ResponseError(ResponseErrorCode.InvalidParams, "Invalid memory reference", null)));
+        }
+        long address = reference + (args.getOffset() != null ? args.getOffset() : 0);
         byte[] data = Base64.getDecoder().decode(args.getData());
         int writable = (int) Math.max(0, Math.min(data.length, BASE + SIZE - address));
         if (writable < data.length && !Boolean.TRUE.equals(args.getAllowPartial())) {
@@ -393,6 +432,16 @@ public class MemoryServer implements IDebugProtocolServer {
     @Override
     public CompletableFuture<Void> disconnect(DisconnectArguments args) {
         return CompletableFuture.completedFuture(null);
+    }
+
+    /**
+     * Returns the address of the given memory reference, or null when it no longer reads.
+     */
+    private Long addressOf(@NotNull String memoryReference) {
+        if (memoryReference.startsWith("buf@")) {
+            return memoryReference.equals(getBufReference()) ? BUF : null;
+        }
+        return Long.parseUnsignedLong(memoryReference.substring(2), 16);
     }
 
     private static byte @NotNull [] littleEndian(long value) {

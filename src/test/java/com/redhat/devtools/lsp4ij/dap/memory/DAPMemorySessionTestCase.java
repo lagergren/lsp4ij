@@ -14,9 +14,11 @@ import com.intellij.execution.RunManager;
 import com.intellij.execution.configurations.ConfigurationType;
 import com.intellij.execution.executors.DefaultDebugExecutor;
 import com.intellij.execution.runners.ExecutionEnvironmentBuilder;
+import com.intellij.openapi.util.Disposer;
 import com.intellij.testFramework.HeavyPlatformTestCase;
 import com.intellij.testFramework.PlatformTestUtil;
 import com.intellij.ui.SimpleTextAttributes;
+import com.intellij.util.ui.UIUtil;
 import com.intellij.xdebugger.XDebugSession;
 import com.intellij.xdebugger.XDebuggerManager;
 import com.intellij.xdebugger.evaluation.XDebuggerEvaluator;
@@ -36,6 +38,7 @@ import org.jetbrains.annotations.Nullable;
 import javax.swing.Icon;
 import java.net.InetAddress;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -143,6 +146,45 @@ public abstract class DAPMemorySessionTestCase extends HeavyPlatformTestCase {
             }
         }, null);
         return (DAPValue) await("the value of " + expression, value);
+    }
+
+    /**
+     * Opens the Memory view of the given memory reference, as View Memory does, and returns its editor once it shows
+     * the memory reference.
+     */
+    protected @NotNull DAPMemoryFileEditor openView(@NotNull String memoryReference) {
+        return openView(memoryReference, null);
+    }
+
+    /**
+     * Opens the Memory view of the given memory reference, which the given expression gives, as View Memory does, and
+     * returns its editor once it shows the memory reference.
+     */
+    protected @NotNull DAPMemoryFileEditor openView(@NotNull String memoryReference, @Nullable String expression) {
+        var file = DAPMemoryFile.open(getProject(), client(), "buf", memoryReference, expression);
+        // The editor that the IDE opens; the editor manager of the tests opens every file as text
+        var editor = new DAPMemoryFileEditor(file);
+        Disposer.register(getTestRootDisposable(), editor);
+        // As the IDE lays out the tab, which shows its first rows until it shows the memory reference
+        editor.getComponent().setSize(980, 420);
+        UIUtil.layoutRecursively(editor.getComponent());
+        await("the row of the memory reference", editor.getReferenceShown());
+        return editor;
+    }
+
+    /**
+     * Returns the given rows of the Memory view as text, once their bytes are read since the last stop: showing them,
+     * as drawing them does, reads them.
+     */
+    protected @NotNull List<String> rows(@NotNull MemoryTableModel model, int first, int last) {
+        for (int row = first; row <= last; row++) {
+            int read = row;
+            await("the bytes of the row " + row, () -> {
+                model.getRowText(read);
+                return model.isRead(read);
+            });
+        }
+        return IntStream.rangeClosed(first, last).mapToObj(model::getRowText).toList();
     }
 
     /**

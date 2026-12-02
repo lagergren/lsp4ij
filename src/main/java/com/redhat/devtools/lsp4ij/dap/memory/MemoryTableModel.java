@@ -47,6 +47,8 @@ public final class MemoryTableModel extends AbstractTableModel {
     // The offset from the memory reference of the first byte of a row, from a multiple of 16: the address of the
     // memory reference, modulo 16, so that the rows start at addresses which are multiples of 16
     private volatile int shift;
+    // Whether the program runs: the bytes are those of its last stop
+    private volatile boolean running;
 
     MemoryTableModel(@NotNull MemoryPageCache cache) {
         this.cache = cache;
@@ -169,8 +171,31 @@ public final class MemoryTableModel extends AbstractTableModel {
      * @return true when the bytes of the given row are read.
      */
     public boolean isRead(int row) {
-        return cache.byteAt(getRowOffset(row)) != MemoryPageCache.NOT_READ
-                && cache.byteAt(getRowOffset(row) + BYTES_PER_ROW - 1) != MemoryPageCache.NOT_READ;
+        return cache.isRead(getRowOffset(row)) && cache.isRead(getRowOffset(row) + BYTES_PER_ROW - 1);
+    }
+
+    /**
+     * Returns true when the byte of the given cell changed since the last stop of the program.
+     *
+     * @param row    the row.
+     * @param column the column of the byte, a hexadecimal or an ASCII one.
+     * @return true when the byte of the given cell changed.
+     */
+    public boolean isChanged(int row, int column) {
+        return column != ADDRESS_COLUMN && cache.isChanged(getOffset(row, column));
+    }
+
+    /**
+     * Returns true while the program runs: the rows show the bytes of its last stop.
+     *
+     * @return true while the program runs.
+     */
+    public boolean isRunning() {
+        return running;
+    }
+
+    void setRunning(boolean running) {
+        this.running = running;
     }
 
     private @NotNull String getAddressText(int row) {
