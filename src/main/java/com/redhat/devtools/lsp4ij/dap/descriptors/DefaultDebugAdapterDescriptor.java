@@ -32,6 +32,7 @@ import com.redhat.devtools.lsp4ij.dap.configurations.DAPRunConfigurationOptions;
 import com.redhat.devtools.lsp4ij.dap.configurations.options.EnvironmentVariablesDataConfigurable;
 import com.redhat.devtools.lsp4ij.dap.configurations.options.FileOptionConfigurable;
 import com.redhat.devtools.lsp4ij.dap.definitions.DebugAdapterServerDefinition;
+import com.redhat.devtools.lsp4ij.dap.definitions.userdefined.UserDefinedDebugAdapterServerDefinition;
 import com.redhat.devtools.lsp4ij.internal.StringUtils;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
@@ -95,6 +96,12 @@ public class DefaultDebugAdapterDescriptor extends DebugAdapterDescriptor {
                     dapOptions.getResolvedFile(project), project);
             // The command of the run configuration, else the current one of its debug adapter
             String command = dapOptions.resolveCommand();
+            if (StringUtils.isBlank(command) && dapOptions.getDebugAdapterServer() instanceof
+                    UserDefinedDebugAdapterServerDefinition server) {
+                // Its command is entered in the settings of the debug adapter, which the run configuration doesn't show
+                throw new ExecutionException(DAPBundle.message("dap.settings.editor.configuration.server.noCommand",
+                        server.getDisplayName()));
+            }
 
             // Environment variables: those of the run configuration, else those of its debug adapter
             Map<String, String> userEnvironmentVariables = new HashMap<>();

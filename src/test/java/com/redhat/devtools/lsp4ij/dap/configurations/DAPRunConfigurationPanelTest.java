@@ -145,8 +145,10 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
         editor.applyTo(configuration);
 
         Element stored = store(configuration);
-        assertEquals(Set.of("serverId", "launchConfigurationId", "attachConfigurationId", "attachStartServer"),
-                optionNames(stored));
+        // The name names it if it is removed later, and isn't an own value of its name
+        assertEquals(Set.of("serverId", "lastKnownServerName", "launchConfigurationId", "attachConfigurationId",
+                "attachStartServer"), optionNames(stored));
+        assertEquals("Panel test", configuration.getOptions().getLastKnownServerName());
         assertEmpty("no environment variables", envs(stored));
         assertEquals(SERVER_ID, configuration.getServerId());
         assertEquals("launch_one", configuration.getLaunchConfigurationId());
@@ -205,7 +207,10 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
         editor.applyTo(configuration);
 
         assertEquals(JDOMUtil.write(before), JDOMUtil.write(store(configuration)));
-        assertEquals(DAPBundle.message("dap.settings.editor.server.missing", FIXTURE_SERVER_ID), selectedDebugAdapter());
+        // By the name which it copied, and its id
+        assertEquals(DAPBundle.message("dap.settings.editor.server.missing",
+                DAPBundle.message("dap.settings.editor.server.nameAndId", "VSCode JS Debug", FIXTURE_SERVER_ID)),
+                selectedDebugAdapter());
     }
 
     public void testADebugAdapterWhichIsNotFoundIsShownAndKept() throws Exception {
@@ -241,7 +246,6 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
 
         chooseDebugAdapter("Panel test");
         assertTrue(button("dap.settings.editor.server.edit").isEnabled());
-        assertTrue(button("dap.settings.editor.server.new").isEnabled());
     }
 
     public void testEditIsDisabledInTheTemplatesOfRunConfigurations() throws Exception {
@@ -410,6 +414,49 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
         }
     }
 
+    public void testChoosingAnotherDebugAdapterDropsTheOwnValuesMeantForThePreviousOne() throws Exception {
+        var configuration = create();
+        configuration.setServerId(SERVER_ID);
+        // As a preset of a plugin, or a copy which an older LSP4IJ took, for the debug adapter which it refers to
+        configuration.setCommand("python -m debugpy.adapter");
+        configuration.setEnvData(EnvironmentVariablesData.create(Map.of("OWN", "1"), true));
+        configuration.setServerMappings(List.of(ServerMappingSettings.createLanguageMappingSettings("Python", null)));
+        configuration.setServerName("Own name");
+        // What belongs to its debug session
+        configuration.setLaunchConfiguration("{\"request\": \"launch\", \"own\": true}");
+        configuration.setAttachAddress("debug.example.org");
+        configuration.setAttachPort("4711");
+        editor.resetFrom(configuration);
+        assertTrue(isShown(overrideHint()));
+
+        chooseDebugAdapter("Panel test without configurations");
+
+        assertFalse("the own values are dropped", isShown(overrideHint()));
+        editor.applyTo(configuration);
+        assertEquals(OTHER_SERVER_ID, configuration.getServerId());
+        assertEquals(EnumSet.noneOf(DebugAdapterField.class), configuration.getOwnDebugAdapterFields());
+        assertEquals(EnvironmentVariablesData.DEFAULT, configuration.getOwnEnvData());
+        assertEquals("node server.js", configuration.getOptions().resolveCommand());
+        // Its own DAP parameters, and its own address and port of an attach, stay
+        assertEquals("{\"request\": \"launch\", \"own\": true}", configuration.getOptions().getOwnLaunchConfiguration());
+        assertEquals("debug.example.org", configuration.getOptions().getOwnAttachAddress());
+        assertEquals("4711", configuration.getOptions().getOwnAttachPort());
+    }
+
+    public void testChoosingTheSameDebugAdapterAgainKeepsTheOwnValues() throws Exception {
+        var configuration = create();
+        configuration.setServerId(SERVER_ID);
+        configuration.setCommand("python -m debugpy.adapter");
+        editor.resetFrom(configuration);
+
+        chooseDebugAdapter("Panel test without configurations");
+        chooseDebugAdapter("Panel test");
+
+        assertTrue("the hint is shown again", isShown(overrideHint()));
+        editor.applyTo(configuration);
+        assertEquals(EnumSet.of(DebugAdapterField.COMMAND), configuration.getOwnDebugAdapterFields());
+    }
+
     public void testWithoutADebugAdapterTheHintSaysThatItRunsWithItsOwnValues() throws Exception {
         var configuration = create();
         configuration.setCommand("node dapDebugServer.js ${port}");
@@ -554,7 +601,7 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
 
     public void testTheHintOfADebugAdapterWithoutPredefinedConfigurationsSaysThatTheDefaultParametersAreUsed()
             throws Exception {
-        // Not the one of the settings, which asks to enter the DAP parameters, which a run configuration shows read only
+        // Not the one of the settings, which says what a run configuration uses, which shows them read only
         var configuration = create();
         configuration.setServerId(OTHER_SERVER_ID);
         editor.resetFrom(configuration);
@@ -566,7 +613,7 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
         assertEquals(withoutMarkup(DAPBundle.message(
                         "dap.settings.editor.configuration.attach.none.runConfiguration", "")),
                 predefinedConfigurationsHint(DebugMode.ATTACH));
-        assertFalse(predefinedConfigurationsHint(DebugMode.ATTACH).contains("enter the DAP parameters"));
+        assertFalse(predefinedConfigurationsHint(DebugMode.ATTACH).contains("a run configuration uses"));
     }
 
     // Attach

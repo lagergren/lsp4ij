@@ -338,8 +338,15 @@ public abstract class DebugAdapterDescriptor implements DebuggableFile {
     public ServerReadyConfig getServerReadyConfig(@NotNull DebugMode debugMode) {
         if (options instanceof AttachConfigurable dapOptions && !dapOptions.isAttachStartServer()) {
             if (debugMode == DebugMode.ATTACH) {
-                String address = LaunchUtils.resolveAttachAddress(dapOptions.getAttachAddress(), getDapParameters());
-                int port = LaunchUtils.resolveAttachPort(dapOptions.getAttachPort(), getDapParameters());
+                // Those of a DAP run configuration, else those of its user-defined debug adapter
+                String attachAddress = options instanceof DAPRunConfigurationOptions runOptions
+                        ? runOptions.resolveAttachAddress()
+                        : dapOptions.getAttachAddress();
+                String attachPort = options instanceof DAPRunConfigurationOptions runOptions
+                        ? runOptions.resolveAttachPort()
+                        : dapOptions.getAttachPort();
+                String address = LaunchUtils.resolveAttachAddress(attachAddress, getDapParameters());
+                int port = LaunchUtils.resolveAttachPort(attachPort, getDapParameters());
                 return new ServerReadyConfig(address, port);
             }
         }

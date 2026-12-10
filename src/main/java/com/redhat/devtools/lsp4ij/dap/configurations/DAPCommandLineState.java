@@ -137,17 +137,32 @@ public class DAPCommandLineState extends CommandLineState implements CommandLine
 
     /**
      * Returns true if the run configuration has a command of its own, which overrides the one of its debug adapter, and
-     * which an update of the command of the debug adapter, as by its installer, must update too. Options which aren't
-     * those of a {@link DAPRunConfiguration} have only their own command, if they have one.
+     * which an update of the command of the debug adapter, as by its installer, must update too. Other options are taken
+     * to have a command of their own when they are a {@link CommandLineUpdater}, which is updated as before.
      *
      * @return true if the run configuration has a command of its own.
      */
     @ApiStatus.Internal
     public boolean hasOwnCommandLine() {
         if (options instanceof DAPRunConfigurationOptions dapOptions) {
-            return dapOptions.getOwnDebugAdapterFields().contains(DAPRunConfigurationOptions.DebugAdapterField.COMMAND);
+            return StringUtils.isNotBlank(dapOptions.getOwnCommand());
         }
         return options instanceof CommandLineUpdater;
+    }
+
+    /**
+     * Gives the run configuration the given command, which its debug adapter has now, as its installer updated it,
+     * only if it has a command of its own ({@link #hasOwnCommandLine()}), which the update then replaces. Otherwise it
+     * uses the command of its debug adapter, and stores none (#2556). The runner, after the installation which starts a
+     * debug session, and the Installer tab of a debug session follow this rule.
+     *
+     * @param commandLine the command which the debug adapter has now.
+     */
+    @ApiStatus.Internal
+    public void updateOwnCommandLine(@Nullable String commandLine) {
+        if (hasOwnCommandLine()) {
+            setCommandLine(commandLine);
+        }
     }
 
     /**

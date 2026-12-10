@@ -1,0 +1,907 @@
+/*******************************************************************************
+ * Copyright (c) 2026 Red Hat, Inc.
+ * Distributed under license by Red Hat, Inc. All rights reserved.
+ * This program is made available under the terms of the
+ * Eclipse Public License v2.0 which accompanies this distribution,
+ * and is available at https://www.eclipse.org/legal/epl-v20.html
+ *
+ * Contributors:
+ * Red Hat, Inc. - initial API and implementation
+ ******************************************************************************/
+package com.redhat.devtools.lsp4ij.dap.configurations;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
+import com.intellij.execution.RunManager;
+import com.intellij.execution.RunManagerListener;
+import com.intellij.execution.RunnerAndConfigurationSettings;
+import com.intellij.execution.configuration.EnvironmentVariablesData;
+import com.intellij.execution.configurations.RunConfiguration;
+import com.intellij.ide.nls.NlsMessages;
+import com.intellij.lang.Language;
+import com.intellij.notification.Notification;
+import com.intellij.notification.NotificationAction;
+import com.intellij.notification.NotificationType;
+import com.intellij.notification.Notifications;
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ModalityState;
+import com.intellij.openapi.components.PathMacroManager;
+import com.intellij.openapi.components.Service;
+import com.intellij.openapi.diagnostic.ControlFlowException;
+import com.intellij.openapi.fileTypes.FileTypeManager;
+import com.intellij.openapi.options.ShowSettingsUtil;
+import com.intellij.openapi.project.DumbAware;
+import com.intellij.openapi.project.Project;
+import com.intellij.openapi.startup.ProjectActivity;
+import com.intellij.openapi.util.text.StringUtil;
+import com.intellij.util.text.UniqueNameGenerator;
+import com.redhat.devtools.lsp4ij.LSPNotificationConstants;
+import com.redhat.devtools.lsp4ij.dap.DAPBundle;
+import com.redhat.devtools.lsp4ij.dap.DebugAdapterManager;
+import com.redhat.devtools.lsp4ij.dap.DebugMode;
+import com.redhat.devtools.lsp4ij.dap.LaunchConfiguration;
+import com.redhat.devtools.lsp4ij.dap.configurations.DAPRunConfigurationOptions.DebugAdapterField;
+import com.redhat.devtools.lsp4ij.dap.configurations.DAPRunConfigurationOptions.DebugServerWait;
+import com.redhat.devtools.lsp4ij.dap.definitions.DebugAdapterServerDefinition;
+import com.redhat.devtools.lsp4ij.dap.definitions.userdefined.UserDefinedDebugAdapterServerDefinition;
+import com.redhat.devtools.lsp4ij.dap.settings.DebugAdapterServerListConfigurable;
+import com.redhat.devtools.lsp4ij.internal.StringUtils;
+import com.redhat.devtools.lsp4ij.server.definition.launching.CommandUtils;
+import com.redhat.devtools.lsp4ij.templates.ServerMappingSettings;
+import kotlin.Unit;
+import kotlin.coroutines.Continuation;
+import org.jetbrains.annotations.ApiStatus;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.TestOnly;
+import org.jetbrains.annotations.VisibleForTesting;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Queue;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
+
+import static com.redhat.devtools.lsp4ij.dap.descriptors.DebugAdapterDescriptorFactory.DEFAULT_LAUNCH_CONFIGURATIONS;
+
+/**
+ * Migrates, once, the DAP run configurations which an LSP4IJ before 0.31.0 stored with a copy of their debug adapter,
+ * so that they refer to a debug adapter of the settings instead (#2556).
+ * <p>
+ * A run configuration of LSP4IJ itself ({@link DAPConfigurationType}, of the class {@link DAPRunConfiguration}
+ * exactly, not of a plugin), which isn't stored in a shared file, and which has its own values of the settings of its
+ * debug adapter:
+ * <ul>
+ *     <li>with a debug adapter of a plugin, keeps them: a plugin sets them on purpose, as its presets do;</li>
+ *     <li>with a user-defined debug adapter whose command, environment variables, wait and mappings equal, in effect,
+ *     the run configuration's own ones, drops them. A name, a URL or an installer of its own alone, which don't change
+ *     how a run debugs (a name only labels its messages), changes nothing else;</li>
+ *     <li>with a user-defined debug adapter from which these differ, refers to a debug adapter of the settings which
+ *     has them: an equal one, or else a copy of its debug adapter with them, which the migration creates;</li>
+ *     <li>without a debug adapter, but with a command of its own, refers to a debug adapter of the settings made from
+ *     its values: an equal one, or else one which the migration creates. The id of a debug adapter of a plugin which
+ *     isn't installed is kept, and so are the values: they are the plugin's own.</li>
+ * </ul>
+ * It then drops its own values, and its own DAP parameters, address and port of an attach which equal those of the
+ * debug adapter which it refers to. A run configuration without own values is left as it is, so that a second
+ * migration changes nothing. An equal debug adapter is used only if it gives the run configuration the DAP parameters,
+ * and the address and port of an attach, which it runs with now.
+ * <p>
+ * The migration runs on the EDT once the project is open, over the run configurations of the project and the template
+ * of LSP4IJ, and then for each run configuration which is added, as one which is imported. A shared run configuration
+ * is left as it is: the id of a user-defined debug adapter is the user's own, which the others who use the file don't
+ * have. Its editor offers to convert it ({@link #convert}). A temporary run configuration which is added later is left
+ * as it is too: a plugin may create one through the API, which would leave a debug adapter in the settings once it is
+ * gone. The debug adapters which a migration creates, the existing ones which run configurations now use instead of
+ * theirs, and the run configurations which it could not convert, are listed in one notification. A run configuration
+ * which can't be converted keeps its own values, and the others are converted all the same.
+ */
+@ApiStatus.Internal
+@Service(Service.Level.PROJECT)
+public final class DAPRunConfigurationMigration {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(DAPRunConfigurationMigration.class);
+
+    // The ids of the debug configurations of a debug adapter which is created from the DAP parameters of a run
+    // configuration which refers to none of its own
+    private static final Map<DebugMode, String> CREATED_CONFIGURATION_IDS =
+            Map.of(DebugMode.LAUNCH, "launch", DebugMode.ATTACH, "attach");
+
+    // A user-defined debug adapter has a random UUID as its id, see NewDebugAdapterServerDialog
+    private static final Pattern USER_DEFINED_ID =
+            Pattern.compile("\\p{XDigit}{8}-\\p{XDigit}{4}-\\p{XDigit}{4}-\\p{XDigit}{4}-\\p{XDigit}{12}");
+
+    private static final Pattern WHITESPACES = Pattern.compile("\\s+");
+
+    /**
+     * The debug adapter which a run configuration refers to once it is converted.
+     *
+     * @param debugAdapter the debug adapter of the settings.
+     * @param created      whether the conversion created it.
+     * @param ownValues    the own values which the run configuration had, as the log says them, so that they can be
+     *                     found again.
+     */
+    record Conversion(@NotNull UserDefinedDebugAdapterServerDefinition debugAdapter, boolean created,
+                      @NotNull String ownValues) {
+    }
+
+    /**
+     * What a migration did, with the names of the run configurations: the debug adapters which it created for them,
+     * the existing debug adapters which they now use instead of the one which they referred to, or of none, and those
+     * which it could not convert.
+     *
+     * @param created the debug adapters which the migration created, with the run configurations which use them.
+     * @param reused  the existing debug adapters which run configurations now use, with those run configurations.
+     * @param failed  the run configurations which the migration could not convert.
+     */
+    record Result(@NotNull Map<UserDefinedDebugAdapterServerDefinition, List<String>> created,
+                  @NotNull Map<UserDefinedDebugAdapterServerDefinition, List<String>> reused,
+                  @NotNull List<String> failed) {
+
+        boolean isEmpty() {
+            return created.isEmpty() && reused.isEmpty() && failed.isEmpty();
+        }
+    }
+
+    /**
+     * The settings of a debug adapter which a run configuration overrides with its own values, as a debug adapter
+     * stores them: they make it a debug adapter of its own when they differ from those of its debug adapter.
+     *
+     * @param command                           the command, as it is written.
+     * @param environmentVariables              the environment variables.
+     * @param includeSystemEnvironmentVariables whether the process gets the environment of the IDE too.
+     * @param connectTimeout                    the connect timeout, or 0.
+     * @param debugServerReadyPattern           the debug server ready pattern, or an empty string.
+     * @param mappings                          the mappings, all kinds together.
+     */
+    private record DebugAdapterValues(@NotNull String command,
+                                      @NotNull Map<String, String> environmentVariables,
+                                      boolean includeSystemEnvironmentVariables,
+                                      int connectTimeout,
+                                      @NotNull String debugServerReadyPattern,
+                                      @NotNull List<ServerMappingSettings> mappings) {
+
+        static @NotNull DebugAdapterValues of(@NotNull UserDefinedDebugAdapterServerDefinition debugAdapter) {
+            return new DebugAdapterValues(Objects.requireNonNullElse(debugAdapter.getCommandLine(), ""),
+                    debugAdapter.getUserEnvironmentVariables(),
+                    debugAdapter.isIncludeSystemEnvironmentVariables(),
+                    debugAdapter.getConnectTimeout(),
+                    Objects.requireNonNullElse(debugAdapter.getDebugServerReadyPattern(), ""),
+                    Stream.concat(debugAdapter.getLanguageMappings().stream(),
+                            debugAdapter.getFileTypeMappings().stream()).toList());
+        }
+
+        /**
+         * Returns the values which the given run configuration runs with: its own ones, and otherwise those of the
+         * given debug adapter, or none without one.
+         */
+        static @NotNull DebugAdapterValues of(@NotNull DAPRunConfiguration configuration,
+                                              @Nullable UserDefinedDebugAdapterServerDefinition debugAdapter) {
+            var options = configuration.getOptions();
+            var own = configuration.getOwnDebugAdapterFields();
+            var debugAdapterValues = debugAdapter != null ? of(debugAdapter) : null;
+            String command = own.contains(DebugAdapterField.COMMAND) ? options.getOwnCommand()
+                    : debugAdapterValues != null ? debugAdapterValues.command() : "";
+            EnvironmentVariablesData environment = own.contains(DebugAdapterField.ENVIRONMENT_VARIABLES)
+                    ? configuration.getOwnEnvData()
+                    : debugAdapterValues != null
+                    ? EnvironmentVariablesData.create(debugAdapterValues.environmentVariables(),
+                    debugAdapterValues.includeSystemEnvironmentVariables())
+                    : EnvironmentVariablesData.DEFAULT;
+            DebugServerWait ownWait = options.getOwnDebugServerWait();
+            int connectTimeout;
+            String readyPattern;
+            if (ownWait != null) {
+                // As a debug adapter stores what the run uses: a pattern only to wait for a trace, and a timeout else
+                var inEffect = ownWait.inEffect();
+                connectTimeout = inEffect.connectTimeout();
+                readyPattern = inEffect.readyPattern();
+            } else {
+                connectTimeout = debugAdapterValues != null ? debugAdapterValues.connectTimeout() : 0;
+                readyPattern = debugAdapterValues != null ? debugAdapterValues.debugServerReadyPattern() : "";
+            }
+            List<ServerMappingSettings> mappings = own.contains(DebugAdapterField.SERVER_MAPPINGS)
+                    ? options.getOwnServerMappings()
+                    : debugAdapterValues != null ? debugAdapterValues.mappings() : List.of();
+            return new DebugAdapterValues(command, environment.getEnvs(), environment.isPassParentEnvs(),
+                    connectTimeout, readyPattern, mappings);
+        }
+
+        /**
+         * Returns what the run uses of these values, which two debug adapters must have in common to be equal.
+         */
+        @NotNull InEffect inEffect(@NotNull Project project) {
+            // As UserDefinedDebugAdapterServerDefinition#getDebugServerWaitStrategy() derives it
+            var wait = DebugServerWait.ofDebugAdapter(connectTimeout, debugServerReadyPattern);
+            return new InEffect(PathMacroManager.getInstance(project).collapsePath(command.trim(), true),
+                    new HashMap<>(environmentVariables),
+                    includeSystemEnvironmentVariables,
+                    wait,
+                    mappings.stream()
+                            .filter(DAPRunConfigurationMigration::isInEffect)
+                            .collect(Collectors.groupingBy(Function.identity(), Collectors.counting())));
+        }
+
+        /**
+         * Gives these values to the given debug adapter, as the settings store them.
+         */
+        void applyTo(@NotNull UserDefinedDebugAdapterServerDefinition debugAdapter) {
+            debugAdapter.setCommandLine(CommandUtils.collapsePathMacros(command.trim()));
+            debugAdapter.setUserEnvironmentVariables(new LinkedHashMap<>(environmentVariables));
+            debugAdapter.setIncludeSystemEnvironmentVariables(includeSystemEnvironmentVariables);
+            debugAdapter.setConnectTimeout(connectTimeout);
+            debugAdapter.setDebugServerReadyPattern(debugServerReadyPattern);
+            // As the settings page splits them: by language, and by file type or file name patterns
+            var copies = mappings.stream().map(ServerMappingSettings::copy).toList();
+            debugAdapter.setLanguageMappings(copies.stream()
+                    .filter(mapping -> !StringUtils.isEmpty(mapping.getLanguage()))
+                    .collect(Collectors.toCollection(ArrayList::new)));
+            debugAdapter.setFileTypeMappings(copies.stream()
+                    .filter(mapping -> StringUtils.isEmpty(mapping.getLanguage())
+                            && (!StringUtils.isEmpty(mapping.getFileType()) || mapping.getFileNamePatterns() != null))
+                    .collect(Collectors.toCollection(ArrayList::new)));
+        }
+    }
+
+    /**
+     * What the run uses of the settings of a debug adapter which a run configuration can override, which two debug
+     * adapters must have in common to be equal.
+     *
+     * @param command                           the command, with the paths of the path macros written as the macros,
+     *                                          whether the storage of the run configuration expanded them or not.
+     * @param environmentVariables              the environment variables.
+     * @param includeSystemEnvironmentVariables whether the process gets the environment of the IDE too.
+     * @param debugServerWait                   the strategy of the wait, with the only value of it which the run uses.
+     * @param mappings                          the mappings in effect, in any order.
+     */
+    private record InEffect(@NotNull String command,
+                            @NotNull Map<String, String> environmentVariables,
+                            boolean includeSystemEnvironmentVariables,
+                            @NotNull DebugServerWait debugServerWait,
+                            @NotNull Map<ServerMappingSettings, Long> mappings) {
+    }
+
+    private final @NotNull Project project;
+    // The run configurations which were added since the last migration, to migrate
+    private final @NotNull Queue<RunnerAndConfigurationSettings> added = new ConcurrentLinkedQueue<>();
+    private final @NotNull AtomicBoolean scheduled = new AtomicBoolean();
+    // Set once the project is open: the run configurations which were added before are migrated all together
+    private volatile boolean started;
+    private volatile boolean migrateAll;
+
+    public DAPRunConfigurationMigration(@NotNull Project project) {
+        this.project = project;
+    }
+
+    public static @NotNull DAPRunConfigurationMigration getInstance(@NotNull Project project) {
+        return project.getService(DAPRunConfigurationMigration.class);
+    }
+
+    /**
+     * Migrates the run configurations of the project, and the template, once the project is open.
+     */
+    @ApiStatus.Internal
+    public static final class MigrationActivity implements ProjectActivity, DumbAware {
+
+        @Override
+        public @Nullable Object execute(@NotNull Project project, @NotNull Continuation<? super Unit> continuation) {
+            getInstance(project).migrateAllLater();
+            return null;
+        }
+    }
+
+    /**
+     * Migrates a run configuration which is added once the project is open, as one which is imported.
+     */
+    @ApiStatus.Internal
+    public static final class AddedRunConfigurationListener implements RunManagerListener {
+
+        private final @NotNull Project project;
+
+        public AddedRunConfigurationListener(@NotNull Project project) {
+            this.project = project;
+        }
+
+        @Override
+        public void runConfigurationAdded(@NotNull RunnerAndConfigurationSettings settings) {
+            if (!settings.isTemporary()) {
+                getInstance(project).migrateLater(settings);
+            }
+        }
+    }
+
+    /**
+     * Migrates the run configurations of the project, and the template of LSP4IJ, on the EDT, once no modal dialog,
+     * as the one of the run configurations, edits them.
+     */
+    void migrateAllLater() {
+        migrateAll = true;
+        started = true;
+        scheduleMigration();
+    }
+
+    /**
+     * Migrates the given run configuration, which was added, on the EDT. One which is added while the project opens is
+     * migrated with all the others.
+     */
+    void migrateLater(@NotNull RunnerAndConfigurationSettings settings) {
+        if (started) {
+            added.add(settings);
+            scheduleMigration();
+        }
+    }
+
+    private void scheduleMigration() {
+        if (scheduled.compareAndSet(false, true)) {
+            ApplicationManager.getApplication().invokeLater(this::migrateScheduled, ModalityState.nonModal(),
+                    project.getDisposed());
+        }
+    }
+
+    private void migrateScheduled() {
+        scheduled.set(false);
+        Set<RunnerAndConfigurationSettings> toMigrate = new LinkedHashSet<>();
+        if (migrateAll) {
+            migrateAll = false;
+            var runManager = RunManager.getInstance(project);
+            toMigrate.addAll(runManager.getAllSettings());
+            toMigrate.add(runManager.getConfigurationTemplate(
+                    DAPConfigurationType.getInstance().getConfigurationFactories()[0]));
+        }
+        RunnerAndConfigurationSettings settings;
+        while ((settings = added.poll()) != null) {
+            toMigrate.add(settings);
+        }
+        migrate(toMigrate);
+    }
+
+    /**
+     * Forgets that the project is open, and the run configurations which are added and not migrated yet, so that a test
+     * which started the migration doesn't leave it running for the tests which share its project.
+     */
+    @TestOnly
+    void reset() {
+        started = false;
+        migrateAll = false;
+        added.clear();
+    }
+
+    /**
+     * Migrates the given run configurations, and lists what it did in one notification: the debug adapters which it
+     * created, the existing ones which run configurations now use instead of theirs, and the run configurations which
+     * it could not convert, which keep their own values while the others are converted.
+     *
+     * @param settings the run configurations, of any type.
+     * @return what the migration did.
+     */
+    @VisibleForTesting
+    @NotNull Result migrate(@NotNull Collection<RunnerAndConfigurationSettings> settings) {
+        var result = new Result(new LinkedHashMap<>(), new LinkedHashMap<>(), new ArrayList<>());
+        for (var configurationSettings : settings) {
+            if (!isMigrated(configurationSettings)) {
+                continue;
+            }
+            String name = getName(configurationSettings);
+            var configuration = (DAPRunConfiguration) configurationSettings.getConfiguration();
+            String serverId = configuration.getServerId();
+            Conversion conversion;
+            try {
+                conversion = convert(configuration, name, false);
+            } catch (RuntimeException e) {
+                if (e instanceof ControlFlowException) {
+                    throw e;
+                }
+                LOGGER.error("The DAP run configuration '{}', of the debug adapter '{}', could not be converted to use a debug adapter of the settings: it keeps its own values (#2556)",
+                        name, serverId, e);
+                result.failed().add(name);
+                continue;
+            }
+            if (conversion == null) {
+                continue;
+            }
+            logConversion(name, conversion);
+            var debugAdapter = conversion.debugAdapter();
+            if (conversion.created()) {
+                result.created().put(debugAdapter, new ArrayList<>(List.of(name)));
+            } else if (result.created().containsKey(debugAdapter)) {
+                // A debug adapter which this migration created for another run configuration is listed with it
+                result.created().get(debugAdapter).add(name);
+            } else if (!debugAdapter.getId().equals(serverId)) {
+                // An existing debug adapter, rather than the one which it referred to, or none
+                result.reused().computeIfAbsent(debugAdapter, ignored -> new ArrayList<>()).add(name);
+            }
+        }
+        if (!result.created().isEmpty()) {
+            // The debug adapters are stored with the application, and the run configurations which now refer to them
+            // with the project: saved at once, they are there when the run configurations are read again. Off the EDT,
+            // where the save would show a modal progress
+            var application = ApplicationManager.getApplication();
+            application.executeOnPooledThread(application::saveSettings);
+        }
+        if (!result.isEmpty()) {
+            notify(result);
+        }
+        return result;
+    }
+
+    /**
+     * Logs that the given run configuration now uses a debug adapter of the settings, with the own values which it
+     * had, which it no longer has: the migration logs it as it converts it, and the editor of a run configuration once
+     * it is applied.
+     *
+     * @param name       the name of the run configuration.
+     * @param conversion the conversion of the run configuration.
+     */
+    static void logConversion(@NotNull String name, @NotNull Conversion conversion) {
+        var debugAdapter = conversion.debugAdapter();
+        LOGGER.info("The DAP run configuration '{}' now uses the debug adapter '{}' ({}) of the settings{}, instead of its copy of a debug adapter (#2556). Its own values were: {}",
+                name, debugAdapter.getDisplayName(), debugAdapter.getId(),
+                conversion.created() ? ", created from its copy" : "", conversion.ownValues());
+    }
+
+    /**
+     * Returns true if the migration converts the given run configuration: one of LSP4IJ itself, of its type and of
+     * the class {@link DAPRunConfiguration} exactly, which isn't shared. The run configurations of plugins, and their
+     * subclasses, have values of their own on purpose.
+     */
+    private static boolean isMigrated(@NotNull RunnerAndConfigurationSettings settings) {
+        return isOfLsp4ij(settings.getConfiguration()) && !settings.isShared();
+    }
+
+    /**
+     * Returns true if the given run configuration is one of LSP4IJ itself, which a migration may convert: of its type,
+     * and of the class {@link DAPRunConfiguration} exactly.
+     *
+     * @param configuration the run configuration.
+     * @return true if the run configuration is one of LSP4IJ itself.
+     */
+    static boolean isOfLsp4ij(@NotNull RunConfiguration configuration) {
+        return configuration.getClass() == DAPRunConfiguration.class
+                && configuration.getType() instanceof DAPConfigurationType;
+    }
+
+    private static @NotNull String getName(@NotNull RunnerAndConfigurationSettings settings) {
+        return settings.isTemplate() ? DAPBundle.message("dap.migration.template") : settings.getName();
+    }
+
+    /**
+     * Returns true if {@link #convert} converts a run configuration with the given debug adapter and own values: a
+     * user-defined debug adapter whose settings it overrides, or none, with a command of its own.
+     *
+     * @param debugAdapter the debug adapter which the run configuration refers to, or null if there is none.
+     * @param ownFields    the settings of the debug adapter which the run configuration overrides.
+     * @return true if the run configuration can be converted.
+     */
+    static boolean canConvert(@Nullable DebugAdapterServerDefinition debugAdapter,
+                              @NotNull Set<DebugAdapterField> ownFields) {
+        return debugAdapter instanceof UserDefinedDebugAdapterServerDefinition
+                ? !ownFields.isEmpty()
+                : debugAdapter == null && ownFields.contains(DebugAdapterField.COMMAND);
+    }
+
+    /**
+     * Converts the given run configuration: it refers to a debug adapter of the settings, with the values which it
+     * runs with, instead of having its own values. The debug adapter is the one which it refers to if its own values
+     * equal its settings, else an equal one, and otherwise one which this method adds to the settings: a copy of its
+     * debug adapter with its own values, or without a debug adapter, one made from them.
+     *
+     * @param configuration the run configuration.
+     * @param name          the name of the run configuration, which a debug adapter created for it takes.
+     * @param requested     true if the user asked for it in the editor of the run configuration: a debug adapter
+     *                      which isn't found, as one of a plugin which isn't installed, is then replaced too.
+     * @return the debug adapter which the run configuration refers to, or null if it is left as it is: it has no own
+     * values, or it refers to a debug adapter of a plugin, or without a debug adapter, it has no command of its own.
+     */
+    static @Nullable Conversion convert(@NotNull DAPRunConfiguration configuration,
+                                        @NotNull String name,
+                                        boolean requested) {
+        var own = configuration.getOwnDebugAdapterFields();
+        var options = configuration.getOptions();
+        var debugAdapter = options.getDebugAdapterServer();
+        if (!canConvert(debugAdapter, own)) {
+            // No own values, or the debug adapter of a plugin, whose own values a plugin sets on purpose, or no debug
+            // adapter and no command to make one from
+            return null;
+        }
+        if (debugAdapter == null && !requested && options.hasDebugAdapterId()
+                && !USER_DEFINED_ID.matcher(options.getServerId()).matches()) {
+            // The debug adapter of a plugin which isn't installed: with the plugin, it comes back with these values
+            return null;
+        }
+        var userDefined = (UserDefinedDebugAdapterServerDefinition) debugAdapter;
+        // As they are before they are removed, for the log
+        String ownValues = describeOwnValues(configuration);
+        var values = DebugAdapterValues.of(configuration, userDefined);
+        var inEffect = values.inEffect(configuration.getProject());
+        UserDefinedDebugAdapterServerDefinition target;
+        boolean created = false;
+        if (userDefined != null
+                && inEffect.equals(DebugAdapterValues.of(userDefined).inEffect(configuration.getProject()))) {
+            // Only a name, a URL or an installer of its own, which don't change how a run debugs, or a copy which
+            // equals its debug adapter
+            target = userDefined;
+        } else {
+            target = findEqual(configuration, inEffect, userDefined);
+            if (target == null) {
+                target = userDefined != null
+                        ? createCopy(userDefined, values, name)
+                        : createFrom(configuration, values, name);
+                DebugAdapterManager.getInstance().addDebugAdapterServer(target);
+                created = true;
+            }
+        }
+        referTo(configuration, target);
+        return new Conversion(target, created, ownValues);
+    }
+
+    /**
+     * Returns the own values of the settings of the debug adapter of the given run configuration, as the log says them:
+     * the names of its environment variables, without their values, which may be secrets.
+     */
+    private static @NotNull String describeOwnValues(@NotNull DAPRunConfiguration configuration) {
+        var options = configuration.getOptions();
+        var own = configuration.getOwnDebugAdapterFields();
+        List<String> values = new ArrayList<>();
+        if (own.contains(DebugAdapterField.COMMAND)) {
+            values.add("command=" + options.getOwnCommand());
+        }
+        if (own.contains(DebugAdapterField.ENVIRONMENT_VARIABLES)) {
+            var envData = configuration.getOwnEnvData();
+            values.add("environment variables=" + envData.getEnvs().keySet() + " (with those of the IDE: "
+                    + envData.isPassParentEnvs() + ")");
+        }
+        var wait = options.getOwnDebugServerWait();
+        if (wait != null) {
+            values.add("wait=" + wait.strategy() + ", " + wait.connectTimeout() + " ms, '" + wait.readyPattern() + "'");
+        }
+        if (own.contains(DebugAdapterField.SERVER_MAPPINGS)) {
+            values.add("mappings=" + options.getOwnServerMappings().size());
+        }
+        if (own.contains(DebugAdapterField.SERVER_NAME)) {
+            values.add("name=" + options.getOwnServerName());
+        }
+        if (own.contains(DebugAdapterField.SERVER_URL)) {
+            values.add("URL=" + options.getOwnServerUrl());
+        }
+        if (own.contains(DebugAdapterField.INSTALLER_CONFIGURATION)) {
+            values.add("an installer");
+        }
+        return String.join("; ", values);
+    }
+
+    /**
+     * Returns a user-defined debug adapter of the settings whose values in effect are the given ones, and which gives
+     * the run configuration the DAP parameters and the address and port of an attach which it runs with now.
+     */
+    private static @Nullable UserDefinedDebugAdapterServerDefinition findEqual(
+            @NotNull DAPRunConfiguration configuration,
+            @NotNull InEffect inEffect,
+            @Nullable UserDefinedDebugAdapterServerDefinition current) {
+        Project project = configuration.getProject();
+        return DebugAdapterManager.getInstance().getDebugAdapterServers().stream()
+                .filter(UserDefinedDebugAdapterServerDefinition.class::isInstance)
+                .map(UserDefinedDebugAdapterServerDefinition.class::cast)
+                .filter(candidate -> candidate != current
+                        && candidate != UserDefinedDebugAdapterServerDefinition.NONE)
+                // The same one each time, whatever the order of the settings
+                .sorted(Comparator.comparing(UserDefinedDebugAdapterServerDefinition::getDisplayName)
+                        .thenComparing(UserDefinedDebugAdapterServerDefinition::getId))
+                .filter(candidate -> inEffect.equals(DebugAdapterValues.of(candidate).inEffect(project)))
+                .filter(candidate -> keepsDebugSession(configuration, current, candidate))
+                .findFirst()
+                .orElse(null);
+    }
+
+    /**
+     * Returns true if the run configuration gets the same DAP parameters, address and port of an attach, from the
+     * given candidate as from the debug adapter which it refers to, for those which it doesn't have of its own.
+     */
+    private static boolean keepsDebugSession(@NotNull DAPRunConfiguration configuration,
+                                             @Nullable UserDefinedDebugAdapterServerDefinition current,
+                                             @NotNull UserDefinedDebugAdapterServerDefinition candidate) {
+        var options = configuration.getOptions();
+        for (var debugMode : DebugMode.values()) {
+            if (StringUtils.isBlank(getOwnParameters(options, debugMode))) {
+                String id = getConfigurationId(options, debugMode);
+                if (!Objects.equals(
+                        getContent(DAPRunConfigurationOptions.findDebugConfiguration(current, debugMode, id)),
+                        getContent(DAPRunConfigurationOptions.findDebugConfiguration(candidate, debugMode, id)))) {
+                    return false;
+                }
+            }
+        }
+        return (StringUtils.isNotBlank(options.getOwnAttachAddress())
+                || getAttachAddress(current).equals(getAttachAddress(candidate)))
+                && (StringUtils.isNotBlank(options.getOwnAttachPort())
+                || getAttachPort(current).equals(getAttachPort(candidate)));
+    }
+
+    /**
+     * Creates a copy of the given debug adapter with the values which the run configuration runs with, named after
+     * both: the URL, the debug configurations, the attach and the installer of the debug adapter, which the run
+     * configuration keeps using.
+     */
+    private static @NotNull UserDefinedDebugAdapterServerDefinition createCopy(
+            @NotNull UserDefinedDebugAdapterServerDefinition debugAdapter,
+            @NotNull DebugAdapterValues values,
+            @NotNull String name) {
+        var copy = new UserDefinedDebugAdapterServerDefinition(UUID.randomUUID().toString(),
+                getUniqueName(DAPBundle.message("dap.migration.debugAdapter.copy.name", debugAdapter.getDisplayName(),
+                        name)),
+                "", List.of(), List.of());
+        values.applyTo(copy);
+        copy.setUrl(debugAdapter.getUrl());
+        var launchConfigurations = debugAdapter.getLaunchConfigurations();
+        copy.setLaunchConfigurations(launchConfigurations != null
+                ? launchConfigurations.stream().map(DAPRunConfigurationMigration::copy)
+                .collect(Collectors.toCollection(ArrayList::new))
+                : null);
+        copy.setAttachAddress(debugAdapter.getAttachAddress());
+        copy.setAttachPort(debugAdapter.getAttachPort());
+        copy.setAttachStartServer(debugAdapter.isAttachStartServer());
+        copy.setInstallerConfiguration(debugAdapter.getInstallerConfiguration());
+        return copy;
+    }
+
+    /**
+     * Creates a debug adapter from the own values of a run configuration without a debug adapter, named after its own
+     * name of the debug adapter, or else after the run configuration. Its own DAP parameters become the debug
+     * configurations of the debug adapter, which the run configuration then refers to.
+     */
+    private static @NotNull UserDefinedDebugAdapterServerDefinition createFrom(
+            @NotNull DAPRunConfiguration configuration,
+            @NotNull DebugAdapterValues values,
+            @NotNull String name) {
+        var options = configuration.getOptions();
+        String ownName = options.getOwnServerName();
+        var created = new UserDefinedDebugAdapterServerDefinition(UUID.randomUUID().toString(),
+                getUniqueName(StringUtils.isNotBlank(ownName) ? ownName.trim() : name),
+                "", List.of(), List.of());
+        values.applyTo(created);
+        created.setUrl(StringUtils.isNotBlank(options.getOwnServerUrl()) ? options.getOwnServerUrl() : null);
+        created.setInstallerConfiguration(StringUtils.isNotBlank(options.getOwnInstallerConfiguration())
+                ? options.getOwnInstallerConfiguration()
+                : null);
+        List<LaunchConfiguration> debugConfigurations = new ArrayList<>();
+        for (var debugMode : DebugMode.values()) {
+            String parameters = getOwnParameters(options, debugMode);
+            if (StringUtils.isBlank(parameters)) {
+                continue;
+            }
+            String id = getConfigurationId(options, debugMode);
+            if (StringUtils.isBlank(id) || isDefaultConfigurationId(id)) {
+                // An id of its own in the debug adapter, rather than the one of the default debug configuration,
+                // which the run configuration then refers to
+                id = CREATED_CONFIGURATION_IDS.get(debugMode);
+                setConfigurationId(configuration, debugMode, id);
+            }
+            debugConfigurations.add(new LaunchConfiguration(id, getConfigurationName(parameters, name), parameters,
+                    debugMode));
+        }
+        created.setLaunchConfigurations(debugConfigurations.isEmpty() ? null : debugConfigurations);
+        return created;
+    }
+
+    /**
+     * Makes the run configuration refer to the given debug adapter, without its own values of the settings of its
+     * debug adapter, and without its own DAP parameters, address and port of an attach which equal those of the debug
+     * adapter.
+     */
+    private static void referTo(@NotNull DAPRunConfiguration configuration,
+                                @NotNull UserDefinedDebugAdapterServerDefinition debugAdapter) {
+        if (!debugAdapter.getId().equals(configuration.getServerId())) {
+            configuration.setServerId(debugAdapter.getId());
+        }
+        configuration.clearOwnDebugAdapterFields();
+        var options = configuration.getOptions();
+        // Which names it if it is removed later
+        options.setLastKnownServerName(debugAdapter.getDisplayName());
+        if (isSameText(options.getOwnAttachAddress(), debugAdapter.getAttachAddress())) {
+            configuration.setAttachAddress("");
+        }
+        if (isSameText(options.getOwnAttachPort(), debugAdapter.getAttachPort())) {
+            configuration.setAttachPort("");
+        }
+        for (var debugMode : DebugMode.values()) {
+            String own = getOwnParameters(options, debugMode);
+            var referred = DAPRunConfigurationOptions.findDebugConfiguration(debugAdapter, debugMode,
+                    getConfigurationId(options, debugMode));
+            if (StringUtils.isNotBlank(own) && referred != null && isSameJson(own, referred.getContent())) {
+                if (debugMode == DebugMode.ATTACH) {
+                    configuration.setAttachConfiguration("");
+                } else {
+                    configuration.setLaunchConfiguration("");
+                }
+            }
+        }
+    }
+
+    /**
+     * Lists what the migration did in one notification, which opens the settings of the debug adapters: those which it
+     * created, the existing ones which run configurations now use, with those run configurations, and the run
+     * configurations which it could not convert. It is a warning if it could not convert some.
+     */
+    private void notify(@NotNull Result result) {
+        StringBuilder sections = new StringBuilder();
+        if (!result.created().isEmpty()) {
+            sections.append(DAPBundle.message("dap.migration.notification.created", toItems(result.created())));
+        }
+        if (!result.reused().isEmpty()) {
+            sections.append(DAPBundle.message("dap.migration.notification.reused", toItems(result.reused())));
+        }
+        if (!result.failed().isEmpty()) {
+            sections.append(DAPBundle.message("dap.migration.notification.failed", result.failed().stream()
+                    .map(StringUtil::escapeXmlEntities)
+                    .collect(NlsMessages.joiningAnd())));
+        }
+        var notification = new Notification(LSPNotificationConstants.LSP4IJ_GENERAL_NOTIFICATIONS_ID,
+                DAPBundle.message("dap.migration.notification.title"),
+                DAPBundle.message("dap.migration.notification.content", sections.toString()),
+                result.failed().isEmpty() ? NotificationType.INFORMATION : NotificationType.WARNING);
+        notification.addAction(NotificationAction.createSimple(DAPBundle.message("dap.migration.notification.open"),
+                () -> ShowSettingsUtil.getInstance().showSettingsDialog(project,
+                        DebugAdapterServerListConfigurable.class)));
+        Notifications.Bus.notify(notification, project);
+    }
+
+    /**
+     * Returns the items of a list of the notification: each debug adapter, with the run configurations which use it.
+     */
+    private static @NotNull String toItems(@NotNull Map<UserDefinedDebugAdapterServerDefinition, List<String>> debugAdapters) {
+        return debugAdapters.entrySet().stream()
+                .map(entry -> DAPBundle.message("dap.migration.notification.item",
+                        StringUtil.escapeXmlEntities(entry.getKey().getDisplayName()),
+                        entry.getValue().stream()
+                                .map(StringUtil::escapeXmlEntities)
+                                .collect(NlsMessages.joiningAnd())))
+                .collect(Collectors.joining());
+    }
+
+    /**
+     * Returns true if the given mapping is in effect, as the settings of a debug adapter load it: one of a language,
+     * or of a file type, which is registered, or one of file name patterns.
+     */
+    private static boolean isInEffect(@NotNull ServerMappingSettings mapping) {
+        String language = mapping.getLanguage();
+        if (!StringUtils.isEmpty(language)) {
+            return Language.findLanguageByID(language) != null;
+        }
+        String fileType = mapping.getFileType();
+        return (!StringUtils.isEmpty(fileType) && FileTypeManager.getInstance().findFileTypeByName(fileType) != null)
+                || mapping.getFileNamePatterns() != null;
+    }
+
+    /**
+     * Returns true if the given DAP parameters are the same JSON, in whatever layout and order of members, or, if
+     * either isn't valid JSON, the same text, whatever its white space. Numbers are the same if they have the same
+     * value, as {@code 9229} and {@code 9229.0}, which the run sends alike, but not two long integers which only a
+     * double would round to the same value.
+     */
+    @VisibleForTesting
+    static boolean isSameJson(@NotNull String json, @Nullable String other) {
+        if (other == null) {
+            return false;
+        }
+        try {
+            return isSameJson(JsonParser.parseString(json), JsonParser.parseString(other));
+        } catch (JsonParseException e) {
+            return normalizeWhitespaces(json).equals(normalizeWhitespaces(other));
+        }
+    }
+
+    /**
+     * Returns true if the given JSON elements are the same: {@link JsonElement#equals} compares numbers which aren't
+     * of an integral type, as those which the parser reads, as doubles.
+     */
+    private static boolean isSameJson(@NotNull JsonElement json, @NotNull JsonElement other) {
+        if (json.isJsonObject() && other.isJsonObject()) {
+            var members = json.getAsJsonObject();
+            var otherMembers = other.getAsJsonObject();
+            return members.keySet().equals(otherMembers.keySet())
+                    && members.keySet().stream().allMatch(key -> isSameJson(members.get(key), otherMembers.get(key)));
+        }
+        if (json.isJsonArray() && other.isJsonArray()) {
+            var elements = json.getAsJsonArray();
+            var otherElements = other.getAsJsonArray();
+            return elements.size() == otherElements.size()
+                    && IntStream.range(0, elements.size())
+                    .allMatch(index -> isSameJson(elements.get(index), otherElements.get(index)));
+        }
+        if (json.isJsonPrimitive() && other.isJsonPrimitive()
+                && json.getAsJsonPrimitive().isNumber() && other.getAsJsonPrimitive().isNumber()) {
+            return json.getAsBigDecimal().compareTo(other.getAsBigDecimal()) == 0;
+        }
+        return json.equals(other);
+    }
+
+    private static @NotNull String normalizeWhitespaces(@NotNull String text) {
+        return WHITESPACES.matcher(text.trim()).replaceAll(" ");
+    }
+
+    private static boolean isSameText(@NotNull String own, @Nullable String debugAdapterValue) {
+        return StringUtils.isNotBlank(own) && debugAdapterValue != null && own.trim().equals(debugAdapterValue.trim());
+    }
+
+    private static @NotNull String getUniqueName(@NotNull String name) {
+        Set<String> names = DebugAdapterManager.getInstance().getDebugAdapterServers().stream()
+                .map(DebugAdapterServerDefinition::getDisplayName)
+                .collect(Collectors.toSet());
+        return UniqueNameGenerator.generateUniqueName(name, "", "", " (", ")", candidate -> !names.contains(candidate));
+    }
+
+    /**
+     * Returns the name of a debug configuration made from the given DAP parameters: their own name, as VS Code gives
+     * one to each debug configuration, or else the name of the run configuration.
+     */
+    private static @NotNull String getConfigurationName(@NotNull String parameters, @NotNull String name) {
+        try {
+            JsonElement parsed = JsonParser.parseString(parameters);
+            if (parsed.isJsonObject() && parsed.getAsJsonObject().get("name") instanceof JsonElement ownName
+                    && ownName.isJsonPrimitive() && ownName.getAsJsonPrimitive().isString()
+                    && StringUtils.isNotBlank(ownName.getAsString())) {
+                return ownName.getAsString();
+            }
+        } catch (JsonParseException e) {
+            // DAP parameters which aren't valid JSON stay as they are, which the run reports
+        }
+        return name;
+    }
+
+    private static boolean isDefaultConfigurationId(@NotNull String id) {
+        return DEFAULT_LAUNCH_CONFIGURATIONS.stream().anyMatch(configuration -> id.equals(configuration.getId()));
+    }
+
+    private static @NotNull LaunchConfiguration copy(@NotNull LaunchConfiguration configuration) {
+        return new LaunchConfiguration(configuration.getId(), configuration.getName(),
+                Objects.requireNonNullElse(configuration.getContent(), ""), configuration.getType());
+    }
+
+    private static @Nullable String getContent(@Nullable LaunchConfiguration configuration) {
+        return configuration != null ? configuration.getContent() : null;
+    }
+
+    private static @NotNull String getAttachAddress(@Nullable UserDefinedDebugAdapterServerDefinition debugAdapter) {
+        return debugAdapter != null ? Objects.requireNonNullElse(debugAdapter.getAttachAddress(), "").trim() : "";
+    }
+
+    private static @NotNull String getAttachPort(@Nullable UserDefinedDebugAdapterServerDefinition debugAdapter) {
+        return debugAdapter != null ? Objects.requireNonNullElse(debugAdapter.getAttachPort(), "").trim() : "";
+    }
+
+    private static @NotNull String getOwnParameters(@NotNull DAPRunConfigurationOptions options,
+                                                    @NotNull DebugMode debugMode) {
+        return debugMode == DebugMode.ATTACH ? options.getOwnAttachConfiguration() : options.getOwnLaunchConfiguration();
+    }
+
+    private static @Nullable String getConfigurationId(@NotNull DAPRunConfigurationOptions options,
+                                                       @NotNull DebugMode debugMode) {
+        return debugMode == DebugMode.ATTACH ? options.getAttachConfigurationId() : options.getLaunchConfigurationId();
+    }
+
+    private static void setConfigurationId(@NotNull DAPRunConfiguration configuration,
+                                           @NotNull DebugMode debugMode,
+                                           @NotNull String id) {
+        if (debugMode == DebugMode.ATTACH) {
+            configuration.setAttachConfigurationId(id);
+        } else {
+            configuration.setLaunchConfigurationId(id);
+        }
+    }
+}
