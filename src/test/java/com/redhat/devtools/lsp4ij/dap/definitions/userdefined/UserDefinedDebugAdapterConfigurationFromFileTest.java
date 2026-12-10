@@ -11,28 +11,36 @@
 package com.redhat.devtools.lsp4ij.dap.definitions.userdefined;
 
 import com.intellij.execution.RunManager;
+import com.intellij.execution.configuration.EnvironmentVariablesData;
 import com.intellij.execution.configurations.ConfigurationTypeUtil;
+import com.intellij.execution.executors.DefaultDebugExecutor;
+import com.intellij.execution.runners.ExecutionEnvironmentBuilder;
 import com.intellij.openapi.project.ProjectUtil;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.testFramework.HeavyPlatformTestCase;
 import com.redhat.devtools.lsp4ij.dap.DebugAdapterManager;
 import com.redhat.devtools.lsp4ij.dap.DebugMode;
 import com.redhat.devtools.lsp4ij.dap.LaunchConfiguration;
+import com.redhat.devtools.lsp4ij.dap.configurations.DAPCommandLineState;
 import com.redhat.devtools.lsp4ij.dap.configurations.DAPRunConfiguration;
 import com.redhat.devtools.lsp4ij.templates.ServerMappingSettings;
+import org.jdom.Element;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static com.redhat.devtools.lsp4ij.dap.descriptors.DebugAdapterDescriptorFactory.DEFAULT_ATTACH_CONFIGURATION_ARRAY;
 import static com.redhat.devtools.lsp4ij.dap.descriptors.DebugAdapterDescriptorFactory.DEFAULT_LAUNCH_CONFIGURATION_ARRAY;
 
 /**
- * A DAP run configuration created from a file, as "Current File" or Debug in the editor's context menu creates it, gets
- * what a run configuration created in the dialog gets from its debug adapter: the first launch and attach configurations
- * of the debug adapter, as its template gives them, and the defaults only for a mode it has none for, and its installer
- * (#2482).
+ * A DAP run configuration created from a file, as "Current File" or Debug in the editor's context menu creates it, refers
+ * to what a run configuration created in the dialog refers to: the first launch and attach configurations of its debug
+ * adapter, as its template gives them, and the defaults only for a mode it has none for (#2482). It stores nothing but
+ * these references, and uses the current settings of its debug adapter, as its installer, when it runs (#2556).
  */
 public class UserDefinedDebugAdapterConfigurationFromFileTest extends HeavyPlatformTestCase {
 
@@ -138,12 +146,66 @@ public class UserDefinedDebugAdapterConfigurationFromFileTest extends HeavyPlatf
         assertEquals(DEFAULT_ATTACH_CONFIGURATION_ARRAY[0].getContent(), configuration.getAttachConfiguration());
     }
 
-    public void testAConfigurationCreatedFromAFileHasTheInstallerOfItsDebugAdapter() throws Exception {
+    public void testAConfigurationCreatedFromAFileStoresNothingButItsReferences() throws Exception {
+        server.setLaunchConfigurations(List.of(LAUNCH, ATTACH));
         server.setInstallerConfiguration(INSTALLER);
+        server.setUserEnvironmentVariables(Map.of("DAP_FROM_FILE_TEST", "1"));
+        server.setConnectTimeout(2000);
+        server.setAttachAddress("localhost");
+        server.setAttachPort("9229");
 
         var configuration = createFromFile();
 
-        assertEquals(INSTALLER, configuration.getInstallerConfiguration());
+        var stored = new Element("configuration");
+        configuration.writeExternal(stored);
+        Set<String> options = stored.getChildren("option").stream()
+                .map(option -> option.getAttributeValue("name"))
+                .collect(Collectors.toSet());
+        assertEquals(Set.of("serverId", "file", "launchConfigurationId", "attachConfigurationId"), options);
+        var envs = stored.getChild("envs");
+        assertTrue("no environment variables", envs == null || envs.getChildren().isEmpty());
+        assertEmpty(configuration.getOwnDebugAdapterFields());
+    }
+
+    public void testAConfigurationCreatedFromAFileUsesTheCurrentSettingsOfItsDebugAdapter() throws Exception {
+        server.setLaunchConfigurations(List.of(LAUNCH, ATTACH));
+        var configuration = createFromFile();
+
+        // The debug adapter changes after the run configuration was created, as in its settings or by its installer
+        server.setCommandLine("node changed-server.js");
+        server.setInstallerConfiguration(INSTALLER);
+        server.setUserEnvironmentVariables(Map.of("DAP_FROM_FILE_TEST", "1"));
+        server.setConnectTimeout(2000);
+        server.setAttachAddress("localhost");
+        server.setAttachPort("9229");
+        var state = state(configuration);
+
+        assertEquals("node changed-server.js", state.getStartCommand());
+        assertEquals(INSTALLER, state.getInstallerConfiguration());
+        assertEquals("Configuration from file test", state.getServerName());
+        assertEquals(Integer.valueOf(2000), state.getServerReadyConfig(DebugMode.LAUNCH).getConnectTimeout());
+        assertEquals(EnvironmentVariablesData.create(Map.of("DAP_FROM_FILE_TEST", "1"), true),
+                configuration.resolveEnvData());
+        assertEquals("localhost", configuration.getAttachAddress());
+        assertEquals("9229", configuration.getAttachPort());
+        assertEquals(ATTACH.getContent(), configuration.getAttachConfiguration());
+    }
+
+    public void testAConfigurationCreatedFromAFileTakesWhetherAnAttachStartsTheDebugAdapter() throws Exception {
+        server.setAttachStartServer(true);
+
+        var configuration = createFromFile();
+
+        // A setting of the run configuration, until the debug adapter has a transport (#2563)
+        assertTrue(configuration.isAttachStartServer());
+        server.setAttachStartServer(false);
+        assertTrue(configuration.isAttachStartServer());
+    }
+
+    private @NotNull DAPCommandLineState state(@NotNull DAPRunConfiguration configuration) throws Exception {
+        var environment = ExecutionEnvironmentBuilder.create(getProject(), DefaultDebugExecutor.getDebugExecutorInstance(),
+                configuration).build();
+        return (DAPCommandLineState) environment.getState();
     }
 
     /**
