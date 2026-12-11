@@ -45,6 +45,7 @@ import com.redhat.devtools.lsp4ij.dap.definitions.DebugAdapterServerDefinition;
 import com.redhat.devtools.lsp4ij.dap.definitions.userdefined.UserDefinedDebugAdapterServerDefinition;
 import com.redhat.devtools.lsp4ij.dap.descriptors.DebugAdapterDescriptorFactory;
 import com.redhat.devtools.lsp4ij.dap.descriptors.templates.DAPTemplate;
+import com.redhat.devtools.lsp4ij.dap.descriptors.templates.DAPTemplateBase;
 import com.redhat.devtools.lsp4ij.dap.descriptors.templates.DAPTemplateManager;
 import com.redhat.devtools.lsp4ij.dap.settings.DebugAdapterServerConfigurable;
 import com.redhat.devtools.lsp4ij.server.definition.ServerMapping;
@@ -720,6 +721,9 @@ public class DAPDocScreenshotsTest extends BasePlatformTestCase {
         debugAdapter.setAttachPort(Objects.requireNonNullElse(template.getAttachPort(), ""));
         debugAdapter.setAttachStartServer(template.isAttachStartServer());
         debugAdapter.setInstallerConfiguration(template.getInstallerConfiguration());
+        // Its template, which the page of the settings compares it with (#2604)
+        debugAdapter.setTemplateId(templateId);
+        debugAdapter.setTemplateBase(DAPTemplateBase.of(template));
         DebugAdapterManager.getInstance().addDebugAdapterServerWithoutNotification(debugAdapter);
         cleanups.push(() -> DebugAdapterManager.getInstance().removeDebugAdapterServer(debugAdapter));
         return debugAdapter;
