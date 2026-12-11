@@ -48,6 +48,7 @@ import com.redhat.devtools.lsp4ij.dap.descriptors.DebugAdapterDescriptorFactory;
 import com.redhat.devtools.lsp4ij.dap.settings.UserDefinedDebugAdapterServerSettings;
 import com.redhat.devtools.lsp4ij.server.definition.ServerMapping;
 import com.redhat.devtools.lsp4ij.templates.ServerMappingSettings;
+import org.eclipse.lsp4j.debug.ExceptionBreakpointsFilter;
 import org.jdom.Element;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -65,6 +66,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 /**
@@ -937,6 +939,42 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         assertEquals(Map.of(), copy.getUserEnvironmentVariables());
         assertEquals(DebugServerWaitStrategy.TIMEOUT, copy.getDebugServerWaitStrategy());
         assertFalse(configuration.getOptions().isCopyOfDebugAdapter());
+    }
+
+    public void testTheExceptionFiltersOfARunConfigurationWithoutADebugAdapterGoToItsNewDebugAdapter() {
+        // Stored under the name of the run configuration, the id of the descriptor of its debug sessions
+        var filterSettings = UserDefinedDebugAdapterServerSettings.getInstance();
+        var uncaught = new ExceptionBreakpointsFilter();
+        uncaught.setFilter("uncaught");
+        uncaught.setLabel("Uncaught Exceptions");
+        uncaught.setDefault_(true);
+        var filters = new UserDefinedDebugAdapterServerSettings.FilterItemSettings();
+        filters.setExceptionBreakpointsFilters(List.of(uncaught));
+        filters.setExceptionBreakpointsFilterConditions(new TreeMap<>(Map.of("uncaught", "error.code == 42")));
+        filterSettings.setFilterSettings("filters.js", filters);
+        String debugAdapterId = null;
+        try {
+            var settings = createSettings("filters.js");
+            var configuration = configuration(settings);
+            configuration.setCommand(OTHER_COMMAND);
+
+            var debugAdapter = assertOneCreated(migrate(settings), "filters.js", "filters.js");
+            debugAdapterId = debugAdapter.getId();
+
+            var copied = filterSettings.getFilterSettings(debugAdapterId);
+            assertNotNull("the sessions of the debug adapter find the filters", copied);
+            assertEquals(List.of("uncaught"),
+                    copied.getExceptionBreakpointsFilters().stream().map(ExceptionBreakpointsFilter::getFilter).toList());
+            assertEquals(Map.of("uncaught", "error.code == 42"), copied.getExceptionBreakpointsFilterConditions());
+            assertNotSame("a copy", uncaught, copied.getExceptionBreakpointsFilters().iterator().next());
+            assertSame("a run configuration of the same name in another project has them too", filters,
+                    filterSettings.getFilterSettings("filters.js"));
+        } finally {
+            filterSettings.removeSettings("filters.js");
+            if (debugAdapterId != null) {
+                filterSettings.removeSettings(debugAdapterId);
+            }
+        }
     }
 
     public void testAnEqualDebugAdapterWhoseInstallerHasItsTasksInAnotherOrderIsNotUsed() {

@@ -36,6 +36,7 @@ import com.intellij.openapi.project.Project;
 import com.intellij.openapi.startup.ProjectActivity;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.util.text.UniqueNameGenerator;
+import com.intellij.util.xmlb.XmlSerializer;
 import com.redhat.devtools.lsp4ij.LSPNotificationConstants;
 import com.redhat.devtools.lsp4ij.dap.DAPBundle;
 import com.redhat.devtools.lsp4ij.dap.DebugAdapterManager;
@@ -46,6 +47,7 @@ import com.redhat.devtools.lsp4ij.dap.configurations.DAPRunConfigurationOptions.
 import com.redhat.devtools.lsp4ij.dap.definitions.DebugAdapterServerDefinition;
 import com.redhat.devtools.lsp4ij.dap.definitions.userdefined.UserDefinedDebugAdapterServerDefinition;
 import com.redhat.devtools.lsp4ij.dap.settings.DebugAdapterServerListConfigurable;
+import com.redhat.devtools.lsp4ij.dap.settings.UserDefinedDebugAdapterServerSettings;
 import com.redhat.devtools.lsp4ij.internal.StringUtils;
 import com.redhat.devtools.lsp4ij.server.definition.launching.CommandUtils;
 import com.redhat.devtools.lsp4ij.templates.ServerMappingSettings;
@@ -578,8 +580,29 @@ public final class DAPRunConfigurationMigration {
             }
         }
         referTo(configuration, target);
+        if (userDefined == null) {
+            copyExceptionFilters(configuration.getName(), target);
+        }
         options.setRefersToDebugAdapter();
         return new Conversion(target, created, ownValues);
+    }
+
+    /**
+     * Gives the debug adapter which a run configuration without one now refers to the exception breakpoint filters
+     * which its debug sessions stored under the name of the run configuration, the id of their descriptor without a
+     * debug adapter, as its sessions now have the id of the debug adapter. Copied, not moved: a run configuration of
+     * the same name in another project has them too. A debug adapter which has filters already, as an equal one which
+     * other runs used, keeps them.
+     */
+    private static void copyExceptionFilters(@NotNull String name,
+                                             @NotNull UserDefinedDebugAdapterServerDefinition debugAdapter) {
+        var settings = UserDefinedDebugAdapterServerSettings.getInstance();
+        var filters = settings.getFilterSettings(name);
+        if (filters != null && settings.getFilterSettings(debugAdapter.getId()) == null) {
+            // A copy as the settings store it, which shares no filter with the other one, which a session changes
+            settings.setFilterSettings(debugAdapter.getId(), XmlSerializer.deserialize(XmlSerializer.serialize(filters),
+                    UserDefinedDebugAdapterServerSettings.FilterItemSettings.class));
+        }
     }
 
     /**
