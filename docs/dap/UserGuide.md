@@ -140,7 +140,8 @@ value is its debug adapter is converted too.
   command of its own, uses a debug adapter of the settings with its values: an equal one, or else one made from its
   values, named after its own name of the debug adapter, or else after the run configuration, with its DAP parameters
   as the debug configurations. An equal one has no installer, and the one made from its values gets none: a run
-  without a debug adapter never ran the installer of its copy.
+  without a debug adapter never ran the installer of its copy. The debug adapter gets the exception breakpoints which
+  you chose in its debug sessions, unless it has some already.
 - Its own DAP parameters, address and port of an attach which equal those of the debug adapter which it then uses are
   dropped too. Those which differ stay its own (see [DAP parameters](#dap-parameters) and [Attach](#attach)).
 
