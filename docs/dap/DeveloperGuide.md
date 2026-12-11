@@ -486,14 +486,18 @@ plugin which creates, fills or reads such configurations, as a preset of its own
   `DAPRunConfigurationOptions`. Only a user-defined DAP server gives them all: with the DAP server of a plugin, only the
   mappings and the name come from it, and the command, the URL and the environment variables are empty, and the wait is
   `TIMEOUT` with no timeout. They are deprecated since 0.31.0: the values belong to the DAP server,
-  `DebugAdapterManager.getInstance().getDebugAdapterServerById(getServerId())`. `getServerMappings()` returns copies of
-  the mappings, in a list which can't be changed: set them with `setServerMappings`.
+  `DebugAdapterManager.getInstance().getDebugAdapterServerById(getServerId())`. `getServerMappings()` returns the
+  configuration's own mappings, which a change changes, as before, and else copies of those of the DAP server, in a
+  list which can't be changed: set them with `setServerMappings`. Without mappings of the DAP server either, it returns
+  the configuration's own empty list, as before.
   `getInstallerConfiguration` and `setInstallerConfiguration` are deprecated for removal: a run doesn't run the
   installer of a configuration when it starts, but the one of its DAP server. Only the `Installer` tab of a debug
   session without a user-defined DAP server shows it.
-* LSP4IJ itself reads the values of a generic configuration with internal methods, not with these getters: a subclass
-  of `DAPRunConfiguration` or of `DAPRunConfigurationOptions` which overrides one of them, as `getCommand()` or
-  `getEnvData()`, no longer changes what a run uses. Set the value with its setter instead.
+* LSP4IJ itself reads the values of a generic configuration which belong to the DAP server with internal methods, not
+  with these getters: a subclass of `DAPRunConfiguration` or of `DAPRunConfigurationOptions` which overrides one of
+  them, as `getCommand()`, no longer changes what a run uses. Set the value with its setter instead. A run still reads
+  the environment variables through `getEnvData()`, and the DAP parameters through `getLaunchConfiguration()` and
+  `getAttachConfiguration()`, so that an override of them changes what it uses, as before.
 * A value which a preset sets with a setter, as `setCommand` or `setServerMappings`, is the configuration's own: it
   overrides the DAP server, and the editor of the configuration says which values it overrides (see
   [Settings of its own](./UserGuide.md#settings-of-its-own)). Setting no value refers to the DAP server's value

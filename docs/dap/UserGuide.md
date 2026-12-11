@@ -119,20 +119,27 @@ command, didn't reach the run configuration.
 LSP4IJ 0.31.0 converts each run configuration which has such a copy, once: those of the project and the template of
 the DAP run configurations when the project opens, and then each run configuration which is added, as one which is
 imported, but a temporary one. A run configuration which can't be converted doesn't stop the conversion of the others.
+A run configuration which LSP4IJ 0.31.0 created, or already looked at, isn't converted: values of its own which you set,
+also ones which equal those of its debug adapter, stay.
+
+A copy without environment variables, or without a wait, ran without them: it has none, rather than those of its debug
+adapter.
 
 - A copy whose command, environment variables, wait and mappings equal those of its user-defined debug adapter is
   dropped: the run configuration uses the debug adapter of the settings, whose changes now reach it. A name, a URL or an
   installer of its own alone is dropped too: how a run debugs didn't depend on them, and the name only labelled its
   messages.
 - A copy which differs, as one whose debug adapter an installer updated since, makes the run configuration use a debug
-  adapter of the settings with its values: an equal one, or else a copy of its debug adapter, named
+  adapter of the settings with its values: an equal one, which has the same installer, or else a copy of its debug
+  adapter, named
   `<debug adapter> (<run configuration>)`, with the command, environment variables, wait and mappings of the run
   configuration, and the URL, debug configurations, attach and installer of its debug adapter. Run configurations with
   the same copy use the same debug adapter.
 - A run configuration without a debug adapter, or whose user-defined debug adapter was removed, which runs with a
   command of its own, uses a debug adapter of the settings with its values: an equal one, or else one made from its
   values, named after its own name of the debug adapter, or else after the run configuration, with its DAP parameters
-  as the debug configurations.
+  as the debug configurations. An equal one has no installer, and the one made from its values gets none: a run
+  without a debug adapter never ran the installer of its copy.
 - Its own DAP parameters, address and port of an attach which equal those of the debug adapter which it then uses are
   dropped too. Those which differ stay its own (see [DAP parameters](#dap-parameters) and [Attach](#attach)).
 
@@ -147,7 +154,8 @@ These run configurations are left as they are, with their [settings of their own
 - one stored in a shared file (`Store as project file`, in `.run` or `.idea/runConfigurations`): the id of a
   user-defined debug adapter is yours, and the others who use the file don't have it. Its editor says so, and
   `Move them to a debug adapter of the settings` converts it (see [Settings of its own](#settings-of-its-own)): once you
-  apply the run configuration, the file refers to a debug adapter of your settings;
+  apply the run configuration, the file refers to a debug adapter of your settings. Until then, it runs as before, with
+  its own environment variables and wait also when it has none;
 - one whose debug adapter a plugin brings: a plugin sets its own values on purpose. Values which an earlier LSP4IJ
   stored in it, as the name of the debug adapter, stay too (see [Settings of its own](#settings-of-its-own));
 - one which refers to a debug adapter of a plugin which isn't installed: with the plugin, it comes back with its values.
