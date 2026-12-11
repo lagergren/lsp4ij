@@ -118,12 +118,13 @@ command, didn't reach the run configuration.
 
 LSP4IJ 0.31.0 converts each run configuration which has such a copy, once: those of the project and the template of
 the DAP run configurations when the project opens, and then each run configuration which is added, as one which is
-imported, but a temporary one. A run configuration which can't be converted doesn't stop the conversion of the others.
-A run configuration which LSP4IJ 0.31.0 created, or already looked at, isn't converted: values of its own which you set,
-also ones which equal those of its debug adapter, stay.
+imported, but a temporary one. A run configuration which can't be converted doesn't stop the conversion of the others,
+and is tried again the next time the project opens. A run configuration which LSP4IJ 0.31.0 created or converted isn't
+converted again: values of its own which you set, also ones which equal those of its debug adapter, stay.
 
 A copy without environment variables, or without a wait, ran without them: it has none, rather than those of its debug
-adapter.
+adapter. Its mappings are its own and those of its debug adapter together, as a run used both. A copy whose only own
+value is its debug adapter is converted too.
 
 - A copy whose command, environment variables, wait and mappings equal those of its user-defined debug adapter is
   dropped: the run configuration uses the debug adapter of the settings, whose changes now reach it. A name, a URL or an
@@ -157,7 +158,8 @@ These run configurations are left as they are, with their [settings of their own
   apply the run configuration, the file refers to a debug adapter of your settings. Until then, it runs as before, with
   its own environment variables and wait also when it has none;
 - one whose debug adapter a plugin brings: a plugin sets its own values on purpose. Values which an earlier LSP4IJ
-  stored in it, as the name of the debug adapter, stay too (see [Settings of its own](#settings-of-its-own));
+  stored in it, as the name of the debug adapter, stay too (see [Settings of its own](#settings-of-its-own)), and its
+  own mappings still add to those of the debug adapter;
 - one which refers to a debug adapter of a plugin which isn't installed: with the plugin, it comes back with its values.
 
 The conversion is one-way. Every DAP run configuration which LSP4IJ 0.31.0 saves, whether it created, edited or
