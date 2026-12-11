@@ -184,7 +184,7 @@ public class DAPStopEndsTheClientTest extends HeavyPlatformTestCase {
         configuration.setDebugMode(DebugMode.ATTACH);
         configuration.setAttachAddress(InetAddress.getLoopbackAddress().getHostAddress());
         configuration.setAttachPort(String.valueOf(server.getPort()));
-        configuration.setAttachConfiguration("{}");
+        configuration.setDapParameters("{}");
         configuration.setServerId(serverDefinition.getId());
         // the debug process creates and connects its client in the background, as it does outside tests
         PlatformTestUtil.withSystemProperty("intellij.progress.task.ignoreHeadless", "true", () ->

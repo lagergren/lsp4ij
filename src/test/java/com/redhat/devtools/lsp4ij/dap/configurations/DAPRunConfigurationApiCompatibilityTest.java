@@ -36,7 +36,9 @@ import java.util.Map;
  * refers to its debug adapter (#2556): the getters which are deprecated give the values of the debug adapter, what a
  * preset sets with the setters stays as an override, a subclass which overrides {@code copyTo} still copies, and a
  * subclass which overrides {@code readExternal} and {@code writeExternal} sees the same options. Its calls of the
- * deprecated API are on purpose: they are the API which these plugins call.
+ * deprecated API are on purpose: they are the API which these plugins call. The getters and setters of a launch and of
+ * an attach configuration give and set the debug configuration of their debug mode, which a run configuration stores
+ * once (#2559), in whatever order a preset sets the debug mode.
  */
 public class DAPRunConfigurationApiCompatibilityTest extends LightPlatformTestCase {
 
@@ -122,6 +124,59 @@ public class DAPRunConfigurationApiCompatibilityTest extends LightPlatformTestCa
         assertEquals("$PROJECT_DIR$", configuration.getWorkingDirectory());
         // What it doesn't set comes from the debug adapter
         assertEquals("https://example.org/api-test", configuration.getServerUrl());
+    }
+
+    public void testAPresetSetsTheValuesOfItsDebugModeInWhateverOrderItSetsTheDebugMode() throws Exception {
+        // The debug mode last, as a preset may set it after the DAP parameters
+        var configuration = new PresetRunConfiguration(getProject(), factory());
+        configuration.setServerId(SERVER_ID);
+        configuration.setAttachConfigurationId(ATTACH.getId());
+        configuration.setAttachConfiguration("{\"request\": \"attach\", \"preset\": true}");
+        configuration.setDebugMode(DebugMode.ATTACH);
+
+        assertEquals(ATTACH.getId(), configuration.getDebugConfigurationId());
+        assertEquals("{\"request\": \"attach\", \"preset\": true}", configuration.getDapParameters());
+        assertEquals("{\"request\": \"attach\", \"preset\": true}", configuration.getOptions().getDapParameters());
+        // Stored once, under the names of an attach, and read again
+        var element = new Element("configuration");
+        configuration.writeExternal(element);
+        var read = new PresetRunConfiguration(getProject(), factory());
+        read.readExternal(element);
+        assertEquals(ATTACH.getId(), read.getAttachConfigurationId());
+        assertEquals("{\"request\": \"attach\", \"preset\": true}", read.getAttachConfiguration());
+        assertEquals("", read.getLaunchConfigurationId());
+    }
+
+    public void testTheGettersOfTheOtherDebugModeGiveItsFirstDebugConfiguration() {
+        // As the run configuration of a launch which a plugin's descriptor asks for the DAP parameters of an attach
+        var configuration = new PresetRunConfiguration(getProject(), factory());
+        configuration.setServerId(SERVER_ID);
+        configuration.setDebugMode(DebugMode.LAUNCH);
+        configuration.setDebugConfigurationId(LAUNCH.getId());
+
+        assertEquals(LAUNCH.getId(), configuration.getLaunchConfigurationId());
+        assertEquals(LAUNCH.getContent(), configuration.getLaunchConfiguration());
+        assertEquals("it refers to no attach configuration", "", configuration.getAttachConfigurationId());
+        assertEquals("the first one, which a switch to Attach takes", ATTACH.getContent(),
+                configuration.getAttachConfiguration());
+    }
+
+    public void testTheDebugConfigurationOfTheDebugModeIsSetWithoutTheDeprecatedSetters() throws Exception {
+        var configuration = new PresetRunConfiguration(getProject(), factory());
+        configuration.setServerId(SERVER_ID);
+        configuration.setDebugMode(DebugMode.ATTACH);
+        configuration.setDebugConfigurationId(ATTACH.getId());
+        configuration.setDapParameters("{\"request\": \"attach\", \"own\": true}");
+        var element = new Element("configuration");
+
+        configuration.writeExternal(element);
+
+        // The names which an earlier LSP4IJ, and the deprecated getters, read
+        var read = new PresetRunConfiguration(getProject(), factory());
+        read.readExternal(element);
+        assertEquals(ATTACH.getId(), read.getAttachConfigurationId());
+        assertEquals("{\"request\": \"attach\", \"own\": true}", read.getAttachConfiguration());
+        assertEquals(DebugMode.ATTACH, read.getDebugMode());
     }
 
     public void testASubclassWhichOverridesCopyToStillCopies() {

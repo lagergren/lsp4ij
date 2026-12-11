@@ -217,7 +217,8 @@ public class DAPRunConfiguration extends DAPRunConfigurationBase<DAPRunConfigura
 
     /**
      * Removes the run configuration's own values of the settings of the debug adapter: it then uses those of its debug
-     * adapter, also if an older LSP4IJ stored it with a copy of its debug adapter.
+     * adapter, also if an older LSP4IJ stored it with a copy of its debug adapter. It keeps the debug configuration of
+     * its debug mode only, as a run configuration which refers to its debug adapter stores it (#2559).
      */
     @ApiStatus.Internal
     public void clearOwnDebugAdapterFields() {
@@ -404,10 +405,70 @@ public class DAPRunConfiguration extends DAPRunConfigurationBase<DAPRunConfigura
         getOptions().setDebugMode(debugMode);
     }
 
-    public String getLaunchConfigurationId() {
-        return getOptions().getLaunchConfigurationId();
+    /**
+     * Returns the id of the debug configuration of its debug adapter which the run configuration refers to, of its
+     * debug mode, see {@link DAPRunConfigurationOptions#getDebugConfigurationId()}.
+     *
+     * @return the id, or an empty string for the first debug configuration of the debug mode.
+     */
+    public @NotNull String getDebugConfigurationId() {
+        return getOptions().getDebugConfigurationId();
     }
 
+    /**
+     * Sets the id of the debug configuration of its debug adapter which the run configuration refers to, of its debug
+     * mode, see {@link DAPRunConfigurationOptions#setDebugConfigurationId(String)}: set the debug mode first.
+     *
+     * @param debugConfigurationId the id, or a blank one for the first debug configuration of the debug mode.
+     */
+    public void setDebugConfigurationId(@Nullable String debugConfigurationId) {
+        getOptions().setDebugConfigurationId(debugConfigurationId);
+    }
+
+    /**
+     * Returns the DAP parameters (JSON) which the run sends, of the debug mode, see
+     * {@link DAPRunConfigurationOptions#getDapParameters()}.
+     *
+     * @return the DAP parameters, or an empty string if the debug configuration isn't found.
+     * @implNote It gives those of the debug configuration when the run configuration has none of its own: setting what
+     * it gives back with {@link #setDapParameters(String)} would make them its own copy, which a later change of the
+     * debug configuration doesn't reach.
+     */
+    public String getDapParameters() {
+        return getOptions().getDapParameters();
+    }
+
+    /**
+     * Sets the run configuration's own DAP parameters (JSON) of its debug mode, see
+     * {@link DAPRunConfigurationOptions#setDapParameters(String)}: set the debug mode first.
+     *
+     * @param dapParameters the DAP parameters, or a blank value for none.
+     */
+    public void setDapParameters(@Nullable String dapParameters) {
+        getOptions().setDapParameters(dapParameters);
+    }
+
+    /**
+     * Returns the id of the launch configuration which the run configuration refers to in the Launch debug mode.
+     *
+     * @return the id, or an empty string for the first launch configuration, and in the Attach debug mode.
+     * @deprecated since 0.31.0, a run configuration stores the debug configuration of its debug mode only (#2559): use
+     * {@link #getDebugMode()} and {@link #getDebugConfigurationId()}.
+     */
+    @Deprecated(since = "0.31.0")
+    public String getLaunchConfigurationId() {
+        return getOptions().getDebugConfigurationId(DebugMode.LAUNCH);
+    }
+
+    /**
+     * Sets the id of the launch configuration which the run configuration refers to in the Launch debug mode, see
+     * {@link DAPRunConfigurationOptions#setLaunchConfigurationId(String)}.
+     *
+     * @param launchConfigurationId the id, or a blank one for the first launch configuration.
+     * @deprecated since 0.31.0, a run configuration stores the debug configuration of its debug mode only (#2559): use
+     * {@link #setDebugMode(DebugMode)} and then {@link #setDebugConfigurationId(String)}.
+     */
+    @Deprecated(since = "0.31.0")
     public void setLaunchConfigurationId(String launchConfigurationId) {
         getOptions().setLaunchConfigurationId(launchConfigurationId);
     }
@@ -419,19 +480,48 @@ public class DAPRunConfiguration extends DAPRunConfigurationBase<DAPRunConfigura
      * @implNote Since 0.31.0, it gives those of the debug configuration when the run configuration has none of its
      * own: setting what it gives back with {@link #setLaunchConfiguration(String)} would make them its own copy, which
      * a later change of the debug configuration doesn't reach.
+     * @deprecated since 0.31.0, a run configuration has the DAP parameters of its debug mode only (#2559): use
+     * {@link #getDapParameters()}.
      */
+    @Deprecated(since = "0.31.0")
     public String getLaunchConfiguration() {
         return getOptions().resolveLaunchConfiguration();
     }
 
+    /**
+     * Sets the run configuration's own DAP parameters (JSON) of a launch, see
+     * {@link DAPRunConfigurationOptions#setLaunchConfiguration(String)}.
+     *
+     * @param launchConfiguration the DAP parameters of a launch.
+     * @deprecated since 0.31.0, a run configuration has the DAP parameters of its debug mode only (#2559): use
+     * {@link #setDebugMode(DebugMode)} and then {@link #setDapParameters(String)}.
+     */
+    @Deprecated(since = "0.31.0")
     public void setLaunchConfiguration(String launchConfiguration) {
         getOptions().setLaunchConfiguration(launchConfiguration);
     }
 
+    /**
+     * Returns the id of the attach configuration which the run configuration refers to in the Attach debug mode.
+     *
+     * @return the id, or an empty string for the first attach configuration, and in the Launch debug mode.
+     * @deprecated since 0.31.0, a run configuration stores the debug configuration of its debug mode only (#2559): use
+     * {@link #getDebugMode()} and {@link #getDebugConfigurationId()}.
+     */
+    @Deprecated(since = "0.31.0")
     public String getAttachConfigurationId() {
-        return getOptions().getAttachConfigurationId();
+        return getOptions().getDebugConfigurationId(DebugMode.ATTACH);
     }
 
+    /**
+     * Sets the id of the attach configuration which the run configuration refers to in the Attach debug mode, see
+     * {@link DAPRunConfigurationOptions#setAttachConfigurationId(String)}.
+     *
+     * @param attachConfigurationId the id, or a blank one for the first attach configuration.
+     * @deprecated since 0.31.0, a run configuration stores the debug configuration of its debug mode only (#2559): use
+     * {@link #setDebugMode(DebugMode)} and then {@link #setDebugConfigurationId(String)}.
+     */
+    @Deprecated(since = "0.31.0")
     public void setAttachConfigurationId(String attachConfigurationId) {
         getOptions().setAttachConfigurationId(attachConfigurationId);
     }
@@ -443,11 +533,23 @@ public class DAPRunConfiguration extends DAPRunConfigurationBase<DAPRunConfigura
      * @implNote Since 0.31.0, it gives those of the debug configuration when the run configuration has none of its
      * own: setting what it gives back with {@link #setAttachConfiguration(String)} would make them its own copy, which
      * a later change of the debug configuration doesn't reach.
+     * @deprecated since 0.31.0, a run configuration has the DAP parameters of its debug mode only (#2559): use
+     * {@link #getDapParameters()}.
      */
+    @Deprecated(since = "0.31.0")
     public String getAttachConfiguration() {
         return getOptions().resolveAttachConfiguration();
     }
 
+    /**
+     * Sets the run configuration's own DAP parameters (JSON) of an attach, see
+     * {@link DAPRunConfigurationOptions#setAttachConfiguration(String)}.
+     *
+     * @param attachConfiguration the DAP parameters of an attach.
+     * @deprecated since 0.31.0, a run configuration has the DAP parameters of its debug mode only (#2559): use
+     * {@link #setDebugMode(DebugMode)} and then {@link #setDapParameters(String)}.
+     */
+    @Deprecated(since = "0.31.0")
     public void setAttachConfiguration(String attachConfiguration) {
         getOptions().setAttachConfiguration(attachConfiguration);
     }
@@ -582,8 +684,8 @@ public class DAPRunConfiguration extends DAPRunConfigurationBase<DAPRunConfigura
         boolean attach = debugMode == DebugMode.ATTACH;
         // Through the getters of the options, which those of a plugin may override, as the run reads them: the run
         // configuration's own ones, else those of the debug configuration
-        String parameters = attach ? options.getAttachConfiguration() : options.getLaunchConfiguration();
-        String id = attach ? getAttachConfigurationId() : getLaunchConfigurationId();
+        String parameters = options.getDapParameters();
+        String id = options.getDebugConfigurationId();
         if (StringUtils.isBlank(parameters) && StringUtils.isNotBlank(id)
                 && options.findDebugConfiguration(debugMode) == null) {
             if (getDebugAdapterServer() == null && options.hasDebugAdapterId()) {

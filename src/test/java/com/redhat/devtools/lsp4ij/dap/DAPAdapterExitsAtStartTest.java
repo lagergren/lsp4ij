@@ -223,7 +223,7 @@ public class DAPAdapterExitsAtStartTest extends HeavyPlatformTestCase {
         } else {
             configuration.setCommand(command);
         }
-        configuration.setLaunchConfiguration("{\"request\": \"launch\"}");
+        configuration.setDapParameters("{\"request\": \"launch\"}");
 
         // the debug process connects to the debug adapter in the background, as it does outside tests
         PlatformTestUtil.withSystemProperty("intellij.progress.task.ignoreHeadless", "true", () ->

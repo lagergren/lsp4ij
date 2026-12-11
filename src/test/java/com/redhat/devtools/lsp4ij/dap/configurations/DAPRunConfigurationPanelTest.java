@@ -55,12 +55,14 @@ import java.util.stream.IntStream;
 
 /**
  * The editor of a DAP run configuration is one page which refers to a debug adapter of the settings (#2556): choosing
- * a debug adapter stores only its id, the ids of its first debug configurations and whether an attach starts it, and
- * saving a run configuration stores no setting of its debug adapter, so that a later change of the debug adapter
- * reaches it. Choosing one with debug configurations for one debug mode only selects that debug mode. The DAP
+ * a debug adapter stores only its id, the id of its first debug configuration of the debug mode and whether an attach
+ * starts it, and saving a run configuration stores no setting of its debug adapter, so that a later change of the debug
+ * adapter reaches it. Choosing one with debug configurations for one debug mode only selects that debug mode. The DAP
  * parameters of its debug configuration are shown read only, with {@code ${file}} and {@code ${workspaceFolder}} filled
  * in, and "Edit DAP parameters" gives it its own copy. A hint names the settings of the debug adapter which it
- * overrides with its own values, and removes them on request.
+ * overrides with its own values, and removes them on request. The run configuration stores one debug configuration, of
+ * its debug mode, and its own DAP parameters once (#2559): switching the debug mode refers to the first debug
+ * configuration of the new one, and drops the own DAP parameters, which were meant for the other one.
  */
 public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
 
@@ -146,13 +148,13 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
 
         Element stored = store(configuration);
         // The name names it if it is removed later, and isn't an own value of its name
-        assertEquals(Set.of("format", "serverId", "lastKnownServerName", "launchConfigurationId",
-                "attachConfigurationId", "attachStartServer"), optionNames(stored));
+        // The debug configuration of the debug mode only (#2559)
+        assertEquals(Set.of("format", "serverId", "lastKnownServerName", "launchConfigurationId", "attachStartServer"),
+                optionNames(stored));
         assertEquals("Panel test", configuration.getOptions().getLastKnownServerName());
         assertEmpty("no environment variables", envs(stored));
         assertEquals(SERVER_ID, configuration.getServerId());
-        assertEquals("launch_one", configuration.getLaunchConfigurationId());
-        assertEquals("attach_one", configuration.getAttachConfigurationId());
+        assertEquals("launch_one", configuration.getDebugConfigurationId());
         assertTrue(configuration.isAttachStartServer());
         assertEquals(EnumSet.noneOf(DebugAdapterField.class), configuration.getOwnDebugAdapterFields());
     }
@@ -165,8 +167,8 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
         editor.applyTo(configuration);
 
         assertEquals(OTHER_SERVER_ID, configuration.getServerId());
-        assertEquals("default_launch", configuration.getLaunchConfigurationId());
-        assertEquals("default_attach", configuration.getAttachConfigurationId());
+        assertEquals("default_launch", configuration.getDebugConfigurationId());
+        assertDoesntContain(optionNames(store(configuration)), "attachConfigurationId");
         assertFalse(configuration.isAttachStartServer());
     }
 
@@ -182,7 +184,7 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
     public void testSavingARunConfigurationAgainStoresNoSettingOfItsDebugAdapter() throws Exception {
         var configuration = create();
         configuration.setServerId(SERVER_ID);
-        configuration.setLaunchConfigurationId("launch_one");
+        configuration.setDebugConfigurationId("launch_one");
         configuration.setFile(FILE);
 
         for (int round = 1; round <= 3; round++) {
@@ -265,7 +267,7 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
     public void testALaterChangeOfTheDebugAdapterIsShown() throws Exception {
         var configuration = create();
         configuration.setServerId(SERVER_ID);
-        configuration.setLaunchConfigurationId("launch_two");
+        configuration.setDebugConfigurationId("launch_two");
         editor.resetFrom(configuration);
         assertEquals(LAUNCH_TWO, parameters().getText());
 
@@ -283,7 +285,7 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
                 .getEmptyText().getText());
         assertEquals("4711", attachField("dap.settings.editor.configuration.attach.port.field").getEmptyText().getText());
         editor.applyTo(configuration);
-        assertEquals("the run configuration still refers to it", "", configuration.getOptions().getOwnLaunchConfiguration());
+        assertEquals("the run configuration still refers to it", "", configuration.getOptions().getOwnDapParameters());
     }
 
     // Debug mode of the chosen debug adapter
@@ -422,7 +424,7 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
         configuration.setServerMappings(List.of(ServerMappingSettings.createLanguageMappingSettings("Python", null)));
         configuration.setServerName("Own name");
         // What belongs to its debug session
-        configuration.setLaunchConfiguration("{\"request\": \"launch\", \"own\": true}");
+        configuration.setDapParameters("{\"request\": \"launch\", \"own\": true}");
         configuration.setAttachAddress("debug.example.org");
         configuration.setAttachPort("4711");
         editor.resetFrom(configuration);
@@ -437,7 +439,7 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
         assertEquals(EnvironmentVariablesData.DEFAULT, configuration.getOwnEnvData());
         assertEquals("node server.js", configuration.getOptions().resolveCommand());
         // Its own DAP parameters, and its own address and port of an attach, stay
-        assertEquals("{\"request\": \"launch\", \"own\": true}", configuration.getOptions().getOwnLaunchConfiguration());
+        assertEquals("{\"request\": \"launch\", \"own\": true}", configuration.getOptions().getOwnDapParameters());
         assertEquals("debug.example.org", configuration.getOptions().getOwnAttachAddress());
         assertEquals("4711", configuration.getOptions().getOwnAttachPort());
     }
@@ -532,15 +534,14 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
         assertFalse(isShown(link("dap.settings.editor.configuration.parameters.edit")));
         assertFalse("the debug configuration isn't used", debugConfigurationCombo().isEnabled());
         editor.applyTo(configuration);
-        assertEquals(LAUNCH_ONE, configuration.getOptions().getOwnLaunchConfiguration());
-        assertEquals("the attach still refers to its debug configuration", "",
-                configuration.getOptions().getOwnAttachConfiguration());
+        assertEquals(LAUNCH_ONE, configuration.getOptions().getOwnDapParameters());
+        assertEquals("of the debug mode only", "", configuration.getOptions().getOwnDapParameters(DebugMode.ATTACH));
     }
 
     public void testResetToTheDebugConfigurationRemovesTheOwnCopy() throws Exception {
         var configuration = create();
         configuration.setServerId(SERVER_ID);
-        configuration.setLaunchConfiguration("{\"request\": \"launch\", \"own\": true}");
+        configuration.setDapParameters("{\"request\": \"launch\", \"own\": true}");
         editor.resetFrom(configuration);
         assertEquals("{\"request\": \"launch\", \"own\": true}", parameters().getText());
         assertFalse(parameters().isViewer());
@@ -552,7 +553,7 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
         assertEquals(LAUNCH_ONE.replace("${workspaceFolder}", LaunchUtils.getWorkspaceFolder(null, getProject())),
                 parameters().getText());
         editor.applyTo(configuration);
-        assertEquals("", configuration.getOptions().getOwnLaunchConfiguration());
+        assertEquals("", configuration.getOptions().getOwnDapParameters());
         assertDoesntContain(optionNames(store(configuration)), "launchConfiguration");
     }
 
@@ -568,8 +569,8 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
 
         assertEquals(LAUNCH_TWO, parameters().getText());
         editor.applyTo(configuration);
-        assertEquals("launch_two", configuration.getLaunchConfigurationId());
-        assertEquals("", configuration.getOptions().getOwnLaunchConfiguration());
+        assertEquals("launch_two", configuration.getDebugConfigurationId());
+        assertEquals("", configuration.getOptions().getOwnDapParameters());
     }
 
     public void testTheAttachModeShowsTheDapParametersOfTheAttachConfiguration() throws Exception {
@@ -588,14 +589,14 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
     public void testADebugAdapterWithoutPredefinedConfigurationsShowsTheHintAndTheDefaultParameters() throws Exception {
         var configuration = create();
         configuration.setServerId(OTHER_SERVER_ID);
-        configuration.setLaunchConfigurationId("default_launch");
+        configuration.setDebugConfigurationId("default_launch");
 
         editor.resetFrom(configuration);
 
         assertFalse("no drop-down without predefined configurations", debugConfigurationCombo().isVisible());
         assertTrue(parameters().getText().contains("\"request\": \"launch\""));
         editor.applyTo(configuration);
-        assertEquals("default_launch", configuration.getLaunchConfigurationId());
+        assertEquals("default_launch", configuration.getDebugConfigurationId());
     }
 
     public void testTheHintOfADebugAdapterWithoutPredefinedConfigurationsSaysThatTheDefaultParametersAreUsed()
@@ -631,21 +632,120 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
         assertEquals(List.of("launch_one", "launch_two"), debugConfigurationIds());
     }
 
-    public void testSwitchingTheDebugModeShowsTheDebugConfigurationOfThatDebugMode() throws Exception {
+    public void testSwitchingTheDebugModeRefersToTheFirstDebugConfigurationOfTheNewOne() throws Exception {
         var configuration = create();
         configuration.setServerId(SERVER_ID);
-        configuration.setLaunchConfigurationId("launch_two");
-        configuration.setAttachConfiguration("{\"request\": \"attach\", \"own\": true}");
+        configuration.setDebugConfigurationId("launch_two");
+        configuration.setDapParameters("{\"request\": \"launch\", \"own\": true}");
         editor.resetFrom(configuration);
-        assertEquals(LAUNCH_TWO, parameters().getText());
+        assertFalse("its own copy is edited", parameters().isViewer());
 
         debugModeButton("dap.settings.editor.configuration.debug.mode.attach").doClick();
 
-        assertEquals("{\"request\": \"attach\", \"own\": true}", parameters().getText());
-        assertFalse("its own copy is edited", parameters().isViewer());
-        debugModeButton("dap.settings.editor.configuration.debug.mode.launch").doClick();
-        assertEquals(LAUNCH_TWO, parameters().getText());
+        // As for a new run configuration: the own copy was meant for a launch (#2559)
+        assertEquals("attach_one", ((LaunchConfiguration) debugConfigurationCombo().getSelectedItem()).getId());
         assertTrue(parameters().isViewer());
+        assertEquals(ATTACH_ONE, parameters().getText());
+        debugModeButton("dap.settings.editor.configuration.debug.mode.launch").doClick();
+        assertEquals("the first one, not the one which it had", "launch_one",
+                ((LaunchConfiguration) debugConfigurationCombo().getSelectedItem()).getId());
+        assertTrue("its own copy is gone", parameters().isViewer());
+        editor.applyTo(configuration);
+
+        assertEquals(DebugMode.LAUNCH, configuration.getDebugMode());
+        assertEquals("launch_one", configuration.getDebugConfigurationId());
+        assertEquals("", configuration.getOptions().getOwnDapParameters());
+        assertDoesntContain(optionNames(store(configuration)), "launchConfiguration", "attachConfigurationId",
+                "attachConfiguration");
+    }
+
+    public void testARunConfigurationStoresTheDebugConfigurationOfItsDebugModeOnly() throws Exception {
+        var configuration = create();
+        configuration.setServerId(SERVER_ID);
+        editor.resetFrom(configuration);
+
+        debugModeButton("dap.settings.editor.configuration.debug.mode.attach").doClick();
+        link("dap.settings.editor.configuration.parameters.edit").doClick();
+        editor.applyTo(configuration);
+
+        assertEquals(DebugMode.ATTACH, configuration.getDebugMode());
+        assertEquals("attach_one", configuration.getDebugConfigurationId());
+        assertEquals(ATTACH_ONE, configuration.getDapParameters());
+        Element stored = store(configuration);
+        assertContainsElements(optionNames(stored), "attachConfigurationId", "attachConfiguration");
+        assertDoesntContain(optionNames(stored), "launchConfigurationId", "launchConfiguration");
+    }
+
+    public void testARunConfigurationStoredWithBothDebugConfigurationsShowsTheOneOfItsDebugMode() throws Exception {
+        // As an LSP4IJ before 0.31.0, or a development build of it, stored it
+        var configuration = storedWithBoth(DebugMode.ATTACH);
+
+        editor.resetFrom(configuration);
+
+        assertEquals(DebugMode.ATTACH, shownDebugMode());
+        assertEquals("{\"request\": \"attach\", \"own\": true}", parameters().getText());
+        assertFalse(parameters().isViewer());
+    }
+
+    public void testSavingARunConfigurationStoredWithBothDebugConfigurationsAgainKeepsThem() throws Exception {
+        // Neither its debug mode nor its debug adapter changed: it is stored as it was, as one of a shared file which
+        // others use with an earlier LSP4IJ
+        var configuration = storedWithBoth(DebugMode.LAUNCH);
+        Element before = store(configuration);
+
+        editor.resetFrom(configuration);
+        editor.applyTo(configuration);
+
+        assertEquals(JDOMUtil.write(before), JDOMUtil.write(store(configuration)));
+    }
+
+    public void testChangingTheDebugModeDropsTheDebugConfigurationOfTheOtherOne() throws Exception {
+        var configuration = storedWithBoth(DebugMode.LAUNCH);
+        editor.resetFrom(configuration);
+
+        debugModeButton("dap.settings.editor.configuration.debug.mode.attach").doClick();
+        editor.applyTo(configuration);
+
+        // The first attach configuration, and no own DAP parameters, rather than those which it stored for an attach
+        assertEquals("attach_one", configuration.getDebugConfigurationId());
+        assertEquals("", configuration.getOptions().getOwnDapParameters());
+        assertEquals("", configuration.getOptions().getDebugConfigurationId(DebugMode.LAUNCH));
+        assertEquals("", configuration.getOptions().getOwnDapParameters(DebugMode.LAUNCH));
+        assertDoesntContain(optionNames(store(configuration)), "launchConfigurationId", "launchConfiguration",
+                "attachConfiguration");
+    }
+
+    public void testChoosingAnotherDebugAdapterDropsTheDebugConfigurationOfTheOtherDebugMode() throws Exception {
+        var configuration = storedWithBoth(DebugMode.LAUNCH);
+        editor.resetFrom(configuration);
+
+        chooseDebugAdapter("Panel test without configurations");
+        editor.applyTo(configuration);
+
+        assertEquals("default_launch", configuration.getDebugConfigurationId());
+        assertEquals("its own DAP parameters of the debug mode stay", "{\"request\": \"launch\", \"own\": true}",
+                configuration.getOptions().getOwnDapParameters());
+        assertEquals("", configuration.getOptions().getDebugConfigurationId(DebugMode.ATTACH));
+        assertEquals("", configuration.getOptions().getOwnDapParameters(DebugMode.ATTACH));
+    }
+
+    public void testChoosingADebugAdapterWhichOnlyAttachesDropsTheOwnDapParametersOfALaunch() throws Exception {
+        addToTheSettings(debugAdapter(ATTACH_ONLY_SERVER_ID, "Attach only",
+                new LaunchConfiguration("attach_only", "Attach only", ATTACH_ONE, DebugMode.ATTACH)), false);
+        var configuration = create();
+        configuration.setServerId(SERVER_ID);
+        configuration.setDapParameters("{\"request\": \"launch\", \"own\": true}");
+        editor.resetFrom(configuration);
+
+        chooseDebugAdapter("Attach only");
+
+        assertEquals(DebugMode.ATTACH, shownDebugMode());
+        assertTrue("the debug configuration is shown", parameters().isViewer());
+        assertEquals(ATTACH_ONE, parameters().getText());
+        editor.applyTo(configuration);
+        assertEquals("attach_only", configuration.getDebugConfigurationId());
+        assertEquals("", configuration.getOptions().getOwnDapParameters());
+        assertEquals("", configuration.getOptions().getOwnDapParameters(DebugMode.LAUNCH));
     }
 
     // Attach
@@ -711,6 +811,23 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
     private @NotNull DAPRunConfiguration create() {
         var factory = DAPConfigurationType.getInstance().getConfigurationFactories()[0];
         return (DAPRunConfiguration) RunManager.getInstance(getProject()).createConfiguration("test", factory).getConfiguration();
+    }
+
+    /**
+     * Returns a run configuration of the debug adapter of the settings in the given debug mode, with the debug
+     * configurations and own DAP parameters of both debug modes, as an LSP4IJ before 0.31.0, or a development build of
+     * it, stored them, through the setters of a launch and of an attach, which plugins still call.
+     */
+    private @NotNull DAPRunConfiguration storedWithBoth(@NotNull DebugMode debugMode) {
+        var configuration = create();
+        configuration.setServerId(SERVER_ID);
+        configuration.setDebugMode(debugMode);
+        configuration.getOptions().setStoredByADevelopmentBuild();
+        configuration.setLaunchConfigurationId("launch_two");
+        configuration.setLaunchConfiguration("{\"request\": \"launch\", \"own\": true}");
+        configuration.setAttachConfigurationId("attach_one");
+        configuration.setAttachConfiguration("{\"request\": \"attach\", \"own\": true}");
+        return configuration;
     }
 
     /**

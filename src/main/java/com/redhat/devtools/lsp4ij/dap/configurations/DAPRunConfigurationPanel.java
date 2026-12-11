@@ -61,8 +61,8 @@ import java.util.stream.Stream;
 /**
  * The editor of a DAP run configuration, on one page (#2556): the debug adapter of the settings which it refers to,
  * with Edit… and New…, a hint when it overrides settings of its debug adapter with its own values, the settings of its
- * debug session ({@link DebugSessionPanel}), with the DAP parameters of the debug configuration which it refers to, and
- * its trace.
+ * debug session ({@link DebugSessionPanel}), with the DAP parameters of the debug configuration of its debug mode which
+ * it refers to, and its trace.
  * <p>
  * What belongs to the debug adapter, as its command, its environment variables or its mappings, is edited in Settings |
  * Build, Execution, Deployment | Debugger | Debug Adapter Protocol, and never copied into the run configuration: the
@@ -70,7 +70,7 @@ import java.util.stream.Stream;
  * the editor set from them would become an own value, which the options serializer then writes, and which a later
  * change of the debug adapter wouldn't reach. So the editor writes only what the user sets, and removes the own values
  * of the run configuration only when the user asks for it, or chooses another debug adapter, which they were copied
- * for.
+ * for. It writes the debug configuration of the debug mode only, which a run configuration stores once (#2559).
  * <p>
  * A run configuration which the migration of #2556 leaves with its own values, since it is stored in a shared file, or
  * which runs with them without a debug adapter, can be converted on request, as the migration converts the others
@@ -231,11 +231,11 @@ public final class DAPRunConfigurationPanel implements Disposable {
         shared = isShared(configuration);
         sessionPanel.setWorkingDirectory(configuration.getWorkingDirectory());
         sessionPanel.setFile(configuration.getFile());
+        // The debug configuration of its debug mode, which a run configuration of an earlier LSP4IJ stored with the one
+        // of the other debug mode, which the run doesn't use, and which the editor doesn't show (#2559)
         sessionPanel.setDebugMode(configuration.getDebugMode());
-        sessionPanel.setConfigurationId(DebugMode.LAUNCH, configuration.getLaunchConfigurationId());
-        sessionPanel.setConfigurationId(DebugMode.ATTACH, configuration.getAttachConfigurationId());
-        sessionPanel.setOwnParameters(DebugMode.LAUNCH, options.getOwnLaunchConfiguration());
-        sessionPanel.setOwnParameters(DebugMode.ATTACH, options.getOwnAttachConfiguration());
+        sessionPanel.setConfigurationId(configuration.getDebugConfigurationId());
+        sessionPanel.setOwnParameters(options.getOwnDapParameters());
         sessionPanel.setAttachStartServer(configuration.isAttachStartServer());
         // Its own address and port, and none if it has none: the empty fields show those of the debug adapter
         sessionPanel.setAttachAddress(options.getOwnAttachAddress());
@@ -245,10 +245,10 @@ public final class DAPRunConfigurationPanel implements Disposable {
     }
 
     /**
-     * Stores what the user set in the given run configuration: the references to its debug adapter and to its debug
-     * configurations, and the settings of its debug session, but no setting of its debug adapter, whose own values it
-     * removes only when the user asked for it, or chose another debug adapter. The dialog applies the editor to a copy
-     * of the run configuration too, as it checks it, which isn't the shown run configuration.
+     * Stores what the user set in the given run configuration: the references to its debug adapter and to the debug
+     * configuration of its debug mode, and the settings of its debug session, but no setting of its debug adapter,
+     * whose own values it removes only when the user asked for it, or chose another debug adapter. The dialog applies
+     * the editor to a copy of the run configuration too, as it checks it, which isn't the shown run configuration.
      *
      * @param configuration the run configuration.
      */
@@ -261,17 +261,23 @@ public final class DAPRunConfigurationPanel implements Disposable {
             // Which names it if it is removed later
             configuration.getOptions().setLastKnownServerName(debugAdapter.getDisplayName());
         }
-        configuration.setDebugMode(sessionPanel.getDebugMode());
+        DebugMode debugMode = sessionPanel.getDebugMode();
+        // The debug configuration of the other debug mode, which a run configuration of an earlier LSP4IJ stored too,
+        // and which the editor doesn't show, stays as it is stored while the debug mode and the debug adapter stay, so
+        // that a run configuration which wasn't changed is stored as it was. Once either changes, it is dropped: it was
+        // meant for the other debug mode, or the other debug adapter (#2559)
+        boolean keepsOtherDebugMode = debugMode == configuration.getDebugMode() && !chosen;
+        configuration.setDebugMode(debugMode);
         setIfEdited(configuration.getWorkingDirectory(), sessionPanel.getWorkingDirectory(),
                 configuration::setWorkingDirectory);
         setIfEdited(configuration.getFile(), sessionPanel.getFile(), configuration::setFile);
-        setIfEdited(configuration.getLaunchConfigurationId(), sessionPanel.getConfigurationId(DebugMode.LAUNCH),
-                configuration::setLaunchConfigurationId);
-        setIfEdited(configuration.getAttachConfigurationId(), sessionPanel.getConfigurationId(DebugMode.ATTACH),
-                configuration::setAttachConfigurationId);
-        // A blank value, without an own copy, refers to the DAP parameters of the debug configuration
-        configuration.setLaunchConfiguration(sessionPanel.getOwnParameters(DebugMode.LAUNCH));
-        configuration.setAttachConfiguration(sessionPanel.getOwnParameters(DebugMode.ATTACH));
+        // Of the debug mode, which is set: a blank id is stored as none, as is a blank value, without an own copy,
+        // which refers to the DAP parameters of the debug configuration
+        configuration.setDebugConfigurationId(sessionPanel.getConfigurationId());
+        configuration.setDapParameters(sessionPanel.getOwnParameters());
+        if (!keepsOtherDebugMode) {
+            configuration.getOptions().keepDebugConfigurationOfDebugModeOnly();
+        }
         configuration.setAttachStartServer(sessionPanel.isAttachStartServer());
         // A blank address or port refers to the one of the debug adapter
         configuration.setAttachAddress(sessionPanel.getAttachAddress());
@@ -392,25 +398,24 @@ public final class DAPRunConfigurationPanel implements Disposable {
 
     /**
      * Makes the run configuration refer to the debug adapter which the user chose, as a run configuration created from
-     * a file does: to its first launch and attach configurations, the defaults for a mode which it has none for (#2482),
-     * and to whether an attach starts it, which it says until it has a transport (#2563). It copies nothing else
-     * (#2556), and keeps its own DAP parameters, and its own address and port of an attach. Its own values of the
+     * a file does: to its first debug configuration of the debug mode, the default one for a mode which it has none for
+     * (#2482), and to whether an attach starts it, which it says until it has a transport (#2563). It copies nothing
+     * else (#2556), and keeps its own DAP parameters, and its own address and port of an attach. Its own values of the
      * settings of the debug adapter, which were copies meant for the debug adapter which it refers to, as an older
      * LSP4IJ, or a preset of a plugin, made them, are removed once it is applied, so that it uses those of the chosen
      * one. A debug adapter which has predefined debug configurations for one debug mode only selects that debug mode,
-     * as Attach for one which only attaches.
+     * as Attach for one which only attaches, which drops its own DAP parameters, meant for the other debug mode.
      */
     private void chooseDebugAdapter(@NotNull DebugAdapterChoice choice) {
         serverId = choice.id();
         var debugAdapter = choice.debugAdapter();
+        showDebugAdapter(debugAdapter);
+        sessionPanel.selectDebugModeOfDebugAdapter();
         if (debugAdapter != null) {
-            sessionPanel.setConfigurationId(DebugMode.LAUNCH, getFirstConfigurationId(debugAdapter, DebugMode.LAUNCH));
-            sessionPanel.setConfigurationId(DebugMode.ATTACH, getFirstConfigurationId(debugAdapter, DebugMode.ATTACH));
+            sessionPanel.setConfigurationId(getFirstConfigurationId(debugAdapter, sessionPanel.getDebugMode()));
             sessionPanel.setAttachStartServer(debugAdapter instanceof UserDefinedDebugAdapterServerDefinition userDefined
                     && userDefined.isAttachStartServer());
         }
-        showDebugAdapter(debugAdapter);
-        sessionPanel.selectDebugModeOfDebugAdapter();
         changeListener.run();
     }
 
@@ -528,13 +533,8 @@ public final class DAPRunConfigurationPanel implements Disposable {
         serverId = Objects.requireNonNullElse(converted.getServerId(), "");
         ownFields = converted.getOwnDebugAdapterFields();
         clearOwnFieldsRequested = true;
-        for (var debugMode : DebugMode.values()) {
-            boolean attach = debugMode == DebugMode.ATTACH;
-            sessionPanel.setConfigurationId(debugMode,
-                    attach ? converted.getAttachConfigurationId() : converted.getLaunchConfigurationId());
-            sessionPanel.setOwnParameters(debugMode,
-                    attach ? options.getOwnAttachConfiguration() : options.getOwnLaunchConfiguration());
-        }
+        sessionPanel.setConfigurationId(converted.getDebugConfigurationId());
+        sessionPanel.setOwnParameters(options.getOwnDapParameters());
         sessionPanel.setAttachAddress(options.getOwnAttachAddress());
         sessionPanel.setAttachPort(options.getOwnAttachPort());
         refreshDebugAdapters();

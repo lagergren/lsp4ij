@@ -33,7 +33,8 @@ import java.util.Map;
 /**
  * A DAP run configuration which LSP4IJ 0.30.3 stored, with its copy of the debug adapter, still loads, runs with the
  * values it stored, which are now its own values, and is stored again as it was (#2556), whether its debug adapter is
- * still in the settings or not.
+ * still in the settings or not. It stored the debug configurations of both debug modes: it keeps those of its debug
+ * mode, which the run uses (#2559).
  */
 public class DAPRunConfigurationStoredBy0303Test extends LightPlatformTestCase {
 
@@ -58,6 +59,21 @@ public class DAPRunConfigurationStoredBy0303Test extends LightPlatformTestCase {
         } finally {
             DebugAdapterManager.getInstance().removeDebugAdapterServer(server);
         }
+    }
+
+    public void testARunConfigurationOf0303KeepsTheDebugConfigurationOfItsDebugMode() throws Exception {
+        var configuration = load();
+
+        assertEquals(DebugMode.LAUNCH, configuration.getDebugMode());
+        assertEquals("launch_js", configuration.getDebugConfigurationId());
+        assertTrue(configuration.getDapParameters().contains("\"program\": \"${file}\""));
+        assertTrue("it may store the debug configurations of both debug modes",
+                configuration.getOptions().mayStoreBothDebugConfigurations());
+
+        // Switched to Attach, as a plugin may do, it has the attach configuration which it stored
+        configuration.setDebugMode(DebugMode.ATTACH);
+        assertEquals("attach_js", configuration.getDebugConfigurationId());
+        assertTrue(configuration.getDapParameters().contains("\"port\": 9229"));
     }
 
     public void testARunConfigurationOf0303IsStoredAgainAsItWas() throws Exception {

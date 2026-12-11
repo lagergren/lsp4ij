@@ -151,8 +151,8 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
 
         assertEmpty(migrate(settings));
 
-        assertEquals(Set.of("format", "serverId", "lastKnownServerName", "file", "launchConfigurationId",
-                        "attachConfigurationId"),
+        // The debug configuration of its debug mode only (#2559)
+        assertEquals(Set.of("format", "serverId", "lastKnownServerName", "file", "launchConfigurationId"),
                 optionNames(store(configuration)));
         assertEmpty("no environment variables", envs(store(configuration)));
         assertEquals(SERVER_ID, configuration.getServerId());
@@ -195,8 +195,8 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         var copy = assertOneCreated(created, SERVER_NAME + " (index.js) (2)", "index.js");
         assertEquals(copy.getId(), configuration.getServerId());
         assertEquals(EnumSet.noneOf(DebugAdapterField.class), configuration.getOwnDebugAdapterFields());
-        assertEquals(Set.of("format", "serverId", "lastKnownServerName", "file", "launchConfigurationId",
-                        "attachConfigurationId"),
+        // The debug configuration of its debug mode only (#2559)
+        assertEquals(Set.of("format", "serverId", "lastKnownServerName", "file", "launchConfigurationId"),
                 optionNames(store(configuration)));
         // The values of the run configuration
         assertEquals(OTHER_COMMAND, copy.getCommandLine());
@@ -258,7 +258,8 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         configuration.setServerMappings(List.of(languageMapping(), fileTypeMapping(), patternMapping()));
         configuration.setDebugServerWaitStrategy(DebugServerWaitStrategy.TRACE);
         configuration.setDebugServerReadyPattern(READY_PATTERN);
-        // Its own DAP parameters, with no id, and with the id of the default attach configuration
+        // Its own DAP parameters, with no id, and those of an attach, with the id of the default attach configuration,
+        // which an LSP4IJ before 0.31.0 stored too
         configuration.setLaunchConfiguration(LAUNCH);
         configuration.setAttachConfigurationId("default_attach");
         configuration.setAttachConfiguration(ATTACH);
@@ -278,20 +279,18 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         // Split as the settings page splits them
         assertEquals(List.of(languageMapping()), debugAdapter.getLanguageMappings());
         assertEquals(List.of(fileTypeMapping(), patternMapping()), debugAdapter.getFileTypeMappings());
-        // Its DAP parameters are the debug configurations of the debug adapter, which it refers to
-        assertEquals(List.of("launch", "attach"),
+        // Its DAP parameters of its debug mode, which the run sent, are the debug configuration of the debug adapter,
+        // which it refers to: those of the other debug mode, which it never sent, are dropped (#2559)
+        assertEquals(List.of("launch"),
                 debugAdapter.getLaunchConfigurations().stream().map(LaunchConfiguration::getId).toList());
-        assertEquals(List.of(LAUNCH, ATTACH),
+        assertEquals(List.of(LAUNCH),
                 debugAdapter.getLaunchConfigurations().stream().map(LaunchConfiguration::getContent).toList());
         assertEquals("pwa-node has no name: the run configuration's", "main.txt",
                 debugAdapter.getLaunchConfigurations().get(0).getName());
-        assertEquals("launch", configuration.getLaunchConfigurationId());
-        assertEquals("attach", configuration.getAttachConfigurationId());
-        assertEquals("", configuration.getOptions().getOwnLaunchConfiguration());
-        assertEquals("", configuration.getOptions().getOwnAttachConfiguration());
-        assertEquals(LAUNCH, configuration.getLaunchConfiguration());
-        assertEquals(Set.of("format", "serverId", "lastKnownServerName", "file", "launchConfigurationId",
-                        "attachConfigurationId"),
+        assertEquals("launch", configuration.getDebugConfigurationId());
+        assertEquals("", configuration.getOptions().getOwnDapParameters());
+        assertEquals(LAUNCH, configuration.getDapParameters());
+        assertEquals(Set.of("format", "serverId", "lastKnownServerName", "file", "launchConfigurationId"),
                 optionNames(store(configuration)));
     }
 
@@ -402,20 +401,23 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         var settings = createSettings("index.js");
         var configuration = copyOfServer(settings);
         // The same members in another order and layout
-        configuration.setLaunchConfiguration("""
+        configuration.setDapParameters("""
                 {
                   "program": "${file}",
                   "request": "launch",
                   "type": "pwa-node"
                 }""");
+        var attachSettings = createSettings("attach.js");
+        var attachConfiguration = copyOfServer(attachSettings);
+        attachConfiguration.setDebugMode(DebugMode.ATTACH);
         String attach = """
                 {"type": "pwa-node", "request": "attach", "port": 9230}""";
-        configuration.setAttachConfiguration(attach);
+        attachConfiguration.setDapParameters(attach);
 
-        migrate(settings);
+        migrate(settings, attachSettings);
 
-        assertEquals("", configuration.getOptions().getOwnLaunchConfiguration());
-        assertEquals(attach, configuration.getOptions().getOwnAttachConfiguration());
+        assertEquals("", configuration.getOptions().getOwnDapParameters());
+        assertEquals(attach, attachConfiguration.getOptions().getOwnDapParameters());
     }
 
     public void testDapParametersWhichAreNotJsonAreComparedAsText() {
@@ -459,8 +461,9 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
 
         // As the workspace stores it at its next save
         Element stored = storedByRunManager("index.js");
+        // The debug configuration of its debug mode only (#2559)
         assertEquals(Set.of("format", "serverId", "lastKnownServerName", "file", "workingDirectory",
-                "launchConfigurationId", "attachConfigurationId", "serverTrace"), optionNames(stored));
+                "launchConfigurationId", "serverTrace"), optionNames(stored));
         assertEmpty("no environment variables", envs(stored));
         assertEquals(SERVER_ID, configuration(settings).getServerId());
         assertEmpty("nothing created, nothing to tell", notifications);
@@ -482,8 +485,10 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
                 .map(option -> option.getAttributeValue("value"))
                 .findFirst()
                 .orElse(null));
-        // Its DAP parameters differ from those of the debug configurations of the copy: they stay its own
-        assertContainsElements(optionNames(stored), "launchConfiguration", "attachConfiguration");
+        // Its DAP parameters differ from those of the debug configuration of the copy: they stay its own, those of its
+        // debug mode only, which the run sent (#2559)
+        assertContainsElements(optionNames(stored), "launchConfiguration");
+        assertDoesntContain(optionNames(stored), "attachConfigurationId", "attachConfiguration");
         assertDoesntContain(optionNames(stored), "command", "serverMappings", "serverName", "serverUrl",
                 "debugServerWaitStrategy", "debugServerReadyPattern", "installerConfiguration", "attachAddress",
                 "attachPort");
@@ -577,6 +582,107 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         assertEquals(SERVER_NAME + " (index.js)", debugAdapter.getDisplayName());
     }
 
+    // The debug configuration of the debug mode, stored once (#2559)
+
+    public void testAConvertedCopyKeepsTheDebugConfigurationOfItsDebugModeOnly() {
+        var settings = createSettings("index.js");
+        var configuration = copyOfServer(settings);
+        configuration.setDebugMode(DebugMode.ATTACH);
+        configuration.setAttachConfiguration("{\"type\": \"pwa-node\", \"request\": \"attach\", \"port\": 9230}");
+        configuration.setLaunchConfiguration("{\"type\": \"pwa-node\", \"request\": \"launch\", \"own\": true}");
+
+        migrate(settings);
+
+        assertTheCopyIsDropped(configuration);
+        assertEquals("attach_js", configuration.getDebugConfigurationId());
+        assertEquals("{\"type\": \"pwa-node\", \"request\": \"attach\", \"port\": 9230}",
+                configuration.getOptions().getOwnDapParameters());
+        assertEquals("", configuration.getOptions().getDebugConfigurationId(DebugMode.LAUNCH));
+        assertEquals("", configuration.getOptions().getOwnDapParameters(DebugMode.LAUNCH));
+        assertFalse(configuration.getOptions().mayStoreBothDebugConfigurations());
+    }
+
+    public void testAnEqualDebugAdapterWithOtherDebugConfigurationsOfTheOtherDebugModeIsUsed() {
+        // The same command, environment, wait and mappings, and the same attach configuration, which an attach sends:
+        // its launch configuration, which the attach never sent, doesn't keep it from being used
+        var equal = equalDebugAdapter("other-launch", "Other launch");
+        equal.setLaunchConfigurations(List.of(
+                new LaunchConfiguration("launch_js", "Launch JavaScript file", LAUNCH.replace("${file}", "main.js"),
+                        DebugMode.LAUNCH),
+                new LaunchConfiguration("attach_js", "Attach to Node.js", ATTACH, DebugMode.ATTACH)));
+        var settings = createSettings("index.js");
+        var configuration = copyOfServer(settings);
+        configuration.setDebugMode(DebugMode.ATTACH);
+        configuration.setCommand(OTHER_COMMAND);
+
+        var result = migrateAll(settings);
+
+        assertEmpty("no debug adapter is created", result.created().keySet());
+        assertEquals(List.of("index.js"), result.reused().get(equal));
+        assertEquals(equal.getId(), configuration.getServerId());
+        assertEquals("", configuration.getOptions().getDebugConfigurationId(DebugMode.LAUNCH));
+    }
+
+    public void testARunConfigurationOfADevelopmentBuildKeepsTheDebugConfigurationOfItsDebugModeOnly() {
+        // As a development build of 0.31.0 stored it: it refers to its debug adapter, with own values on purpose,
+        // which stay, and with the debug configurations of both debug modes
+        var settings = createNewSettings("index.js");
+        var configuration = configuration(settings);
+        configuration.getOptions().setStoredByADevelopmentBuild();
+        configuration.setServerId(SERVER_ID);
+        configuration.setCommand(COMMAND);
+        configuration.setLaunchConfigurationId("launch_js");
+        configuration.setLaunchConfiguration("{\"request\": \"launch\", \"own\": true}");
+        configuration.setAttachConfigurationId("attach_js");
+        configuration.setAttachConfiguration("{\"request\": \"attach\", \"own\": true}");
+        var notifications = collectNotifications();
+
+        assertEmpty(migrate(settings));
+
+        assertEquals("launch_js", configuration.getDebugConfigurationId());
+        assertEquals("{\"request\": \"launch\", \"own\": true}", configuration.getDapParameters());
+        assertEquals("", configuration.getOptions().getDebugConfigurationId(DebugMode.ATTACH));
+        assertEquals("", configuration.getOptions().getOwnDapParameters(DebugMode.ATTACH));
+        assertFalse(configuration.getOptions().mayStoreBothDebugConfigurations());
+        assertEquals("its own values stay", EnumSet.of(DebugAdapterField.COMMAND),
+                configuration.getOwnDebugAdapterFields());
+        assertEmpty("nothing to tell", notifications);
+    }
+
+    public void testASharedRunConfigurationKeepsBothDebugConfigurations() {
+        // Others may use the file with an earlier LSP4IJ
+        var settings = createNewSettings("index.js");
+        var configuration = configuration(settings);
+        configuration.getOptions().setStoredByADevelopmentBuild();
+        configuration.setServerId(SERVER_ID);
+        configuration.setLaunchConfigurationId("launch_js");
+        configuration.setAttachConfigurationId("attach_js");
+        settings.storeInDotIdeaFolder();
+        String before = JDOMUtil.write(store(configuration));
+
+        assertEmpty(migrate(settings));
+
+        assertEquals(before, JDOMUtil.write(store(configuration)));
+        // It runs with the one of its debug mode
+        assertEquals("launch_js", configuration.getDebugConfigurationId());
+    }
+
+    public void testACopyWhichIsLeftAsItIsKeepsBothDebugConfigurations() {
+        var pluginServer = new PluginDebugAdapter();
+        DebugAdapterManager.getInstance().addDebugAdapterServerWithoutNotification(pluginServer);
+        var settings = createSettings("index.js");
+        var configuration = configuration(settings);
+        configuration.setServerId(pluginServer.getId());
+        configuration.setCommand(OTHER_COMMAND);
+        configuration.setLaunchConfigurationId("plugin_launch");
+        configuration.setAttachConfigurationId("plugin_attach");
+        String before = JDOMUtil.write(store(configuration));
+
+        assertEmpty(migrate(settings));
+
+        assertKeptAsACopy(before, configuration);
+    }
+
     // The editor
 
     public void testTheEditorOfASharedRunConfigurationSaysWhyAndConvertsIt() throws Exception {
@@ -607,8 +713,8 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         assertEquals(OTHER_COMMAND, ((UserDefinedDebugAdapterServerDefinition) copy).getCommandLine());
         assertEquals(SERVER_NAME + " (index.js)", selectedDebugAdapter(editor));
         assertEquals(EnumSet.noneOf(DebugAdapterField.class), configuration.getOwnDebugAdapterFields());
-        assertEquals(Set.of("format", "serverId", "lastKnownServerName", "file", "launchConfigurationId",
-                        "attachConfigurationId"),
+        // Converted, it keeps the debug configuration of its debug mode only (#2559)
+        assertEquals(Set.of("format", "serverId", "lastKnownServerName", "file", "launchConfigurationId"),
                 optionNames(store(configuration)));
     }
 
@@ -616,7 +722,7 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         var settings = createSettings("main.py");
         var configuration = configuration(settings);
         configuration.setCommand("python -m debugpy.adapter");
-        configuration.setLaunchConfiguration("{\"request\": \"launch\", \"name\": \"Python file\"}");
+        configuration.setDapParameters("{\"request\": \"launch\", \"name\": \"Python file\"}");
         var editor = createEditor();
 
         editor.resetFrom(configuration);
@@ -632,8 +738,8 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         assertEquals("python -m debugpy.adapter", ((UserDefinedDebugAdapterServerDefinition) created).getCommandLine());
         assertEquals("Python file",
                 ((UserDefinedDebugAdapterServerDefinition) created).getLaunchConfigurations().get(0).getName());
-        assertEquals("launch", configuration.getLaunchConfigurationId());
-        assertEquals("", configuration.getOptions().getOwnLaunchConfiguration());
+        assertEquals("launch", configuration.getDebugConfigurationId());
+        assertEquals("", configuration.getOptions().getOwnDapParameters());
         assertEquals(EnumSet.noneOf(DebugAdapterField.class), configuration.getOwnDebugAdapterFields());
     }
 

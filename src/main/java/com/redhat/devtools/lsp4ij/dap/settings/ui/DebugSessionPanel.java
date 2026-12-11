@@ -72,7 +72,9 @@ import static com.redhat.devtools.lsp4ij.dap.descriptors.DebugAdapterDescriptorF
  * the debug configuration of the debug mode with its DAP parameters, once, below. Only an attach has the address and
  * the port which it connects to, and whether it starts the debug adapter: they stay where they are, disabled, for a
  * launch, so that the form doesn't move when the debug mode changes. The drop-down lists the predefined debug
- * configurations of the debug adapter for the debug mode, or a hint says that it has none (#2567).
+ * configurations of the debug adapter for the debug mode, or a hint says that it has none (#2567). A run configuration
+ * refers to one debug configuration, of its debug mode, and has its own DAP parameters of its debug mode only, which
+ * it stores once (#2559).
  * <p>
  * The Configuration tab of the settings page of a debug adapter and of the dialog of a new one edits them
  * ({@link Mode#EDIT}), and the editor of a run configuration refers to them ({@link Mode#REFER}).
@@ -94,7 +96,9 @@ public final class DebugSessionPanel {
          * DAP parameters of that debug configuration are shown read only, with {@code ${file}} and
          * {@code ${workspaceFolder}} filled in from the File and the Working directory, unless the run configuration
          * has its own copy, which "Edit DAP parameters" makes, and "Reset to the debug configuration" removes. The
-         * empty address and port of an attach show those of the debug adapter, which the run uses then.
+         * empty address and port of an attach show those of the debug adapter, which the run uses then. Switching the
+         * debug mode refers to the first debug configuration of the new debug mode, and drops an own copy, which was
+         * meant for the other one (#2559).
          */
         REFER
     }
@@ -159,12 +163,11 @@ public final class DebugSessionPanel {
     // and which their placeholders show
     private @NotNull String debugAdapterAttachAddress = "";
     private @NotNull String debugAdapterAttachPort = "";
-    // REFER: the id of the debug configuration which the run configuration refers to, for each debug mode, blank for
-    // the first one
-    private final @NotNull Map<DebugMode, String> configurationIds = new EnumMap<>(DebugMode.class);
-    // REFER: the run configuration's own DAP parameters, for each debug mode which has some: those of the shown debug
-    // mode are the text of the editor of the DAP parameters, which keeps them here when the debug mode changes
-    private final @NotNull Map<DebugMode, String> ownParameters = new EnumMap<>(DebugMode.class);
+    // REFER: the id of the debug configuration of the debug mode which the run configuration refers to, blank for the
+    // first one
+    private @NotNull String configurationId = "";
+    // REFER: whether the run configuration has its own DAP parameters, of its debug mode, which are then edited
+    private boolean own;
     // REFER: set while the panel changes the drop-down itself, which isn't then a choice of the user
     private boolean updating;
     // REFER: told of a change which the watcher of the run configuration editor doesn't see, as a click on a link
@@ -277,7 +280,7 @@ public final class DebugSessionPanel {
             combo.addItemListener(e -> {
                 if (e.getStateChange() == ItemEvent.SELECTED && !updating
                         && e.getItem() instanceof LaunchConfiguration chosen) {
-                    configurationIds.put(debugMode, chosen.getId());
+                    configurationId = chosen.getId();
                     showParameters();
                     changeListener.run();
                 }
@@ -306,7 +309,7 @@ public final class DebugSessionPanel {
             parameters.addDocumentListener(new DocumentListener() {
                 @Override
                 public void documentChanged(com.intellij.openapi.editor.event.@NotNull DocumentEvent event) {
-                    if (isOwn(debugMode)) {
+                    if (own) {
                         changeListener.run();
                     }
                 }
@@ -554,73 +557,53 @@ public final class DebugSessionPanel {
     }
 
     /**
-     * Sets the id of the debug configuration of the given debug mode which the run configuration refers to
-     * ({@link Mode#REFER}).
+     * Sets the id of the debug configuration of the debug mode which the run configuration refers to
+     * ({@link Mode#REFER}): set the debug mode first.
      *
-     * @param debugMode       the debug mode.
      * @param configurationId the id, or a blank one for the first debug configuration of the debug mode.
      */
-    public void setConfigurationId(@NotNull DebugMode debugMode, @Nullable String configurationId) {
+    public void setConfigurationId(@Nullable String configurationId) {
         requireMode(Mode.REFER);
-        configurationIds.put(debugMode, Objects.requireNonNullElse(configurationId, ""));
-        if (debugMode == this.debugMode) {
-            selectConfiguration();
-            showParameters();
-        }
+        this.configurationId = Objects.requireNonNullElse(configurationId, "");
+        selectConfiguration();
+        showParameters();
     }
 
     /**
-     * Returns the id of the debug configuration of the given debug mode which the run configuration refers to
-     * ({@link Mode#REFER}): the one which it was given, until the user chooses another one.
+     * Returns the id of the debug configuration of the debug mode which the run configuration refers to
+     * ({@link Mode#REFER}): the one which it was given, until the user chooses another one, or another debug mode.
      *
-     * @param debugMode the debug mode.
      * @return the id, or a blank one for the first debug configuration of the debug mode.
      */
-    public @NotNull String getConfigurationId(@NotNull DebugMode debugMode) {
+    public @NotNull String getConfigurationId() {
         requireMode(Mode.REFER);
-        return configurationIds.getOrDefault(debugMode, "");
+        return configurationId;
     }
 
     /**
-     * Sets the run configuration's own DAP parameters of the given debug mode ({@link Mode#REFER}), which are shown to
-     * be edited. Without any, those of the debug configuration are shown read only.
+     * Sets the run configuration's own DAP parameters of the debug mode ({@link Mode#REFER}), which are shown to be
+     * edited: set the debug mode first. Without any, those of the debug configuration are shown read only.
      *
-     * @param debugMode     the debug mode.
      * @param ownParameters the own DAP parameters, or a blank value for none.
      */
-    public void setOwnParameters(@NotNull DebugMode debugMode, @Nullable String ownParameters) {
+    public void setOwnParameters(@Nullable String ownParameters) {
         requireMode(Mode.REFER);
-        if (StringUtils.isNotBlank(ownParameters)) {
-            this.ownParameters.put(debugMode, ownParameters);
-        } else {
-            this.ownParameters.remove(debugMode);
+        own = StringUtils.isNotBlank(ownParameters);
+        if (own) {
+            setParameters(ownParameters);
         }
-        if (debugMode == this.debugMode) {
-            if (isOwn(debugMode)) {
-                setParameters(ownParameters);
-            }
-            showParameters();
-        }
+        showParameters();
     }
 
     /**
-     * Returns the run configuration's own DAP parameters of the given debug mode, as they are edited
-     * ({@link Mode#REFER}).
+     * Returns the run configuration's own DAP parameters of the debug mode, as they are edited ({@link Mode#REFER}).
      *
-     * @param debugMode the debug mode.
      * @return the own DAP parameters, or an empty string if the run configuration has none and uses those of its debug
      * configuration.
      */
-    public @NotNull String getOwnParameters(@NotNull DebugMode debugMode) {
+    public @NotNull String getOwnParameters() {
         requireMode(Mode.REFER);
-        if (!isOwn(debugMode)) {
-            return "";
-        }
-        return debugMode == this.debugMode ? parameters.getText() : ownParameters.get(debugMode);
-    }
-
-    private boolean isOwn(@NotNull DebugMode debugMode) {
-        return ownParameters.containsKey(debugMode);
+        return own ? parameters.getText() : "";
     }
 
     /**
@@ -690,17 +673,23 @@ public final class DebugSessionPanel {
     }
 
     /**
-     * Switches to the given debug mode, as the user does with its radio button: in a run configuration, the debug
-     * configuration and the own DAP parameters of that debug mode are shown, and in the settings, the first debug
-     * configuration of the debug adapter for it.
+     * Switches to the given debug mode, as the user does with its radio button, and as the choice of a debug adapter
+     * with predefined debug configurations of one debug mode only does: in a run configuration, it refers to the first
+     * debug configuration of the new debug mode, as a new run configuration does, and drops its own DAP parameters,
+     * which were meant for the other debug mode, as a launch and an attach take different ones (#2559). In the
+     * settings, it shows the first debug configuration of the debug adapter for the new debug mode.
      */
     private void switchDebugMode(@NotNull DebugMode newDebugMode) {
         if (newDebugMode == debugMode) {
             return;
         }
-        if (mode == Mode.REFER && isOwn(debugMode)) {
-            // The JSON editor shows the own DAP parameters of the debug mode which is left
-            ownParameters.put(debugMode, parameters.getText());
+        if (mode == Mode.REFER) {
+            var first = debugAdapter != null
+                    ? DAPRunConfigurationOptions.findDebugConfiguration(debugAdapter, newDebugMode, "")
+                    : null;
+            // Without a debug adapter, the first one of the default debug configurations, which stand in for it
+            configurationId = first != null ? first.getId() : "";
+            own = false;
         }
         showDebugMode(newDebugMode);
         if (mode == Mode.REFER) {
@@ -720,9 +709,6 @@ public final class DebugSessionPanel {
                 : "dap.settings.editor.configuration.launch.use"));
         updateAttachFields();
         if (mode == Mode.REFER) {
-            if (isOwn(newDebugMode)) {
-                setParameters(ownParameters.get(newDebugMode));
-            }
             showPredefinedConfigurations();
         } else {
             showEditedConfigurations();
@@ -791,7 +777,6 @@ public final class DebugSessionPanel {
      * blank id, as the run takes it, and none if it isn't predefined, as a default one, or one which was removed.
      */
     private void selectConfiguration() {
-        String configurationId = getConfigurationId(debugMode);
         LaunchConfiguration selected = null;
         for (int i = 0; i < combo.getItemCount(); i++) {
             var configuration = combo.getItemAt(i);
@@ -816,7 +801,6 @@ public final class DebugSessionPanel {
         if (mode != Mode.REFER || referred == null || ownCopy == null) {
             return;
         }
-        boolean own = isOwn(debugMode);
         // An own copy doesn't use the debug configuration, which "Reset to the debug configuration" brings back
         combo.setEnabled(!own);
         parameters.setViewer(!own);
@@ -832,8 +816,8 @@ public final class DebugSessionPanel {
      * written, as the run takes them (see {@link DAPRunConfigurationOptions#findDebugConfiguration}).
      */
     private @NotNull String getReferredParameters() {
-        var configuration = DAPRunConfigurationOptions.findDebugConfiguration(debugAdapter, debugMode,
-                getConfigurationId(debugMode));
+        var configuration =
+                DAPRunConfigurationOptions.findDebugConfiguration(debugAdapter, debugMode, configurationId);
         return configuration != null ? Objects.requireNonNullElse(configuration.getContent(), "") : "";
     }
 
@@ -842,9 +826,8 @@ public final class DebugSessionPanel {
      * to edit.
      */
     private void editParameters() {
-        String referredParameters = getReferredParameters();
-        ownParameters.put(debugMode, referredParameters);
-        setParameters(referredParameters);
+        own = true;
+        setParameters(getReferredParameters());
         showParameters();
         changeListener.run();
     }
@@ -853,7 +836,7 @@ public final class DebugSessionPanel {
      * Removes the run configuration's own DAP parameters: it uses those of its debug configuration again.
      */
     private void resetParameters() {
-        ownParameters.remove(debugMode);
+        own = false;
         showParameters();
         changeListener.run();
     }
@@ -935,8 +918,8 @@ public final class DebugSessionPanel {
     }
 
     /**
-     * Shows the given debug mode, as a run configuration stores it, with its debug configuration and its own DAP
-     * parameters, or in the settings with the first debug configuration of the debug adapter for it.
+     * Shows the given debug mode, as a run configuration stores it, before its debug configuration and its own DAP
+     * parameters are set, or in the settings with the first debug configuration of the debug adapter for it.
      *
      * @param debugMode the debug mode, or null for a launch.
      */

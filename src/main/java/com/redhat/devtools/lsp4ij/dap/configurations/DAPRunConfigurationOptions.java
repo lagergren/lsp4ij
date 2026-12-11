@@ -52,12 +52,20 @@ import static com.redhat.devtools.lsp4ij.dap.descriptors.DebugAdapterDescriptorF
  * Debug Adapter Protocol (DAP) run configuration options.
  * <p>
  * A run configuration refers to a debug adapter of the settings, or of a plugin, by its id ({@link #getServerId()}),
- * and to a debug configuration of that debug adapter, for each debug mode, by its id
- * ({@link #getLaunchConfigurationId()}, {@link #getAttachConfigurationId()}). What belongs to the debug adapter, as its
- * command or its mappings, comes from the debug adapter as it is when it is read, unless the run configuration has its
- * own value, which overrides it: a plugin sets one, as its presets do, or a run configuration of an older LSP4IJ, which
- * copied the debug adapter when it was created, has one (#2556). The stored options keep their names, so that a run
- * configuration of an older LSP4IJ, and a plugin which reads or writes them, keep working.
+ * and to a debug configuration of that debug adapter, of its debug mode, by its id
+ * ({@link #getDebugConfigurationId()}). What belongs to the debug adapter, as its command or its mappings, comes from
+ * the debug adapter as it is when it is read, unless the run configuration has its own value, which overrides it: a
+ * plugin sets one, as its presets do, or a run configuration of an older LSP4IJ, which copied the debug adapter when it
+ * was created, has one (#2556). The stored options keep their names, so that a run configuration of an older LSP4IJ,
+ * and a plugin which reads or writes them, keep working.
+ * <p>
+ * The debug configuration and the run configuration's own DAP parameters are stored once, for its debug mode, as a
+ * language server stores one command (#2559): under the names of a launch, {@code launchConfigurationId} and
+ * {@code launchConfiguration}, in the Launch debug mode, and of an attach, {@code attachConfigurationId} and
+ * {@code attachConfiguration}, in the Attach debug mode. A run configuration of an earlier LSP4IJ stored both: it keeps
+ * those of its debug mode, and the run uses only these, as it did. The others are dropped when the migration converts
+ * it, or when its editor changes its debug mode or its debug adapter
+ * ({@link #keepDebugConfigurationOfDebugModeOnly()}).
  */
 public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase implements FileOptionConfigurable, WorkingDirectoryConfigurable, AttachConfigurable, DebuggableFile, CommandLineUpdater {
 
@@ -158,13 +166,17 @@ public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase i
     private final StoredProperty<String> debugMode = string(DebugMode.LAUNCH.name())
             .provideDelegate(this, "debugMode");
 
-    private final StoredProperty<String> launchConfigurationId = string("")
+    // The debug configuration of the debug mode, and the own DAP parameters of the run configuration, are stored
+    // under the names of their debug mode, which a plugin sets in whatever order it sets the debug mode (#2559). An id
+    // without a value is stored as none, which is the default, as for the DAP parameters, so that the one of the debug
+    // mode which isn't used any more is dropped without being written
+    private final StoredProperty<String> launchConfigurationId = string(null)
             .provideDelegate(this, "launchConfigurationId");
 
     private final StoredProperty<String> launchConfiguration = string(null)
             .provideDelegate(this, "launchConfiguration");
 
-    private final StoredProperty<String> attachConfigurationId = string("")
+    private final StoredProperty<String> attachConfigurationId = string(null)
             .provideDelegate(this, "attachConfigurationId");
 
     private final StoredProperty<String> attachConfiguration = string(null)
@@ -214,13 +226,20 @@ public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase i
     private final StoredProperty<String> installerConfiguration = string(null)
             .provideDelegate(this, "installerConfiguration");
 
+    // An LSP4IJ before 0.31.0 stored the run configuration with a copy of its debug adapter, and with the debug
+    // configurations of both debug modes
     private static final int COPIES_DEBUG_ADAPTER = 0;
 
+    // A development build of 0.31.0 stored the run configuration (#2598): it refers to its debug adapter, and may have
+    // the debug configurations of both debug modes
     private static final int REFERS_TO_DEBUG_ADAPTER = 1;
 
-    // REFERS_TO_DEBUG_ADAPTER once the own values of the run configuration override those of its debug adapter: in a
-    // new run configuration, and in one which the migration examined. An older LSP4IJ, which stored a copy of the debug
-    // adapter, stored none, and the platform reads stored options into new ones, so that it reads as
+    // The run configuration refers to its debug adapter, and has the debug configuration of its debug mode only (#2559)
+    private static final int STORES_ONE_DEBUG_CONFIGURATION = 2;
+
+    // STORES_ONE_DEBUG_CONFIGURATION once the own values of the run configuration override those of its debug adapter:
+    // in a new run configuration, and in one which the migration examined. An older LSP4IJ, which stored a copy of the
+    // debug adapter, stored none, and the platform reads stored options into new ones, so that it reads as
     // COPIES_DEBUG_ADAPTER
     private final StoredProperty<Integer> format = property(COPIES_DEBUG_ADAPTER)
             .provideDelegate(this, "format");
@@ -361,25 +380,155 @@ public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase i
         this.debugMode.setValue(this, debugMode.name());
     }
 
-    public String getLaunchConfigurationId() {
-        return launchConfigurationId.getValue(this);
+    /**
+     * Returns the id of the debug configuration of its debug adapter which the run configuration refers to, of its
+     * debug mode ({@link #getDebugMode()}), as it stores one (#2559). Its DAP parameters are those which the run sends,
+     * unless the run configuration has its own ones ({@link #getDapParameters()}).
+     *
+     * @return the id, or an empty string for the first debug configuration of the debug mode.
+     */
+    public @NotNull String getDebugConfigurationId() {
+        return getDebugConfigurationId(getDebugMode());
     }
 
+    /**
+     * Sets the id of the debug configuration of its debug adapter which the run configuration refers to, of its debug
+     * mode ({@link #getDebugMode()}): set the debug mode first.
+     *
+     * @param debugConfigurationId the id, or a blank one for the first debug configuration of the debug mode.
+     */
+    public void setDebugConfigurationId(@Nullable String debugConfigurationId) {
+        getDebugConfigurationIdProperty(getDebugMode()).setValue(this, ownValue(debugConfigurationId));
+    }
+
+    /**
+     * Returns the id of the debug configuration of the given debug mode which the run configuration stores: the one of
+     * its debug mode, or the one of the other debug mode, which a run configuration of an earlier LSP4IJ stored too.
+     *
+     * @param debugMode the debug mode.
+     * @return the id, or an empty string if it stores none.
+     */
+    @ApiStatus.Internal
+    public @NotNull String getDebugConfigurationId(@NotNull DebugMode debugMode) {
+        return Objects.requireNonNullElse(getDebugConfigurationIdProperty(debugMode).getValue(this), "");
+    }
+
+    private @NotNull StoredProperty<String> getDebugConfigurationIdProperty(@NotNull DebugMode debugMode) {
+        return debugMode == DebugMode.ATTACH ? attachConfigurationId : launchConfigurationId;
+    }
+
+    private @NotNull StoredProperty<String> getOwnDapParametersProperty(@NotNull DebugMode debugMode) {
+        return debugMode == DebugMode.ATTACH ? attachConfiguration : launchConfiguration;
+    }
+
+    /**
+     * Returns the DAP parameters (JSON) which the run sends, of the debug mode ({@link #getDebugMode()}): the run
+     * configuration's own ones if it has some, and otherwise those of the debug configuration of its debug adapter
+     * which it refers to ({@link #getDebugConfigurationId()}), as they are written, with {@code ${file}} and
+     * {@code ${workspaceFolder}} not filled in: the run fills them.
+     *
+     * @return the DAP parameters, or an empty string if the debug configuration isn't found.
+     * @implNote It gives those of the debug configuration when the run configuration has none of its own: setting what
+     * it gives back with {@link #setDapParameters(String)} would make them its own copy, which a later change of the
+     * debug configuration doesn't reach. It reads them through {@link #getLaunchConfiguration()} and
+     * {@link #getAttachConfiguration()}, which the options of a plugin may override.
+     */
+    public String getDapParameters() {
+        // Through the getters, which the options of a plugin may override
+        return getDebugMode() == DebugMode.ATTACH ? getAttachConfiguration() : getLaunchConfiguration();
+    }
+
+    /**
+     * Sets the run configuration's own DAP parameters (JSON) of its debug mode ({@link #getDebugMode()}), which
+     * override those of the debug configuration which it refers to: set the debug mode first. A blank value refers to
+     * them again.
+     *
+     * @param dapParameters the DAP parameters, or a blank value for none.
+     */
+    public void setDapParameters(@Nullable String dapParameters) {
+        getOwnDapParametersProperty(getDebugMode()).setValue(this, ownValue(dapParameters));
+    }
+
+    /**
+     * Returns the run configuration's own DAP parameters of its debug mode, as they are stored.
+     *
+     * @return the own DAP parameters, or an empty string if it has none.
+     */
+    @ApiStatus.Internal
+    public @NotNull String getOwnDapParameters() {
+        return getOwnDapParameters(getDebugMode());
+    }
+
+    /**
+     * Returns the run configuration's own DAP parameters of the given debug mode, as they are stored: those of its
+     * debug mode, or those of the other debug mode, which a run configuration of an earlier LSP4IJ stored too.
+     *
+     * @param debugMode the debug mode.
+     * @return the own DAP parameters, or an empty string if it has none.
+     */
+    @ApiStatus.Internal
+    public @NotNull String getOwnDapParameters(@NotNull DebugMode debugMode) {
+        return Objects.requireNonNullElse(getOwnDapParametersProperty(debugMode).getValue(this), "");
+    }
+
+    /**
+     * Keeps the debug configuration and the own DAP parameters of the debug mode only, as the run configuration stores
+     * them once (#2559): those of the other debug mode, which a run configuration of an earlier LSP4IJ stored too, are
+     * dropped. The run never used them, and a run configuration whose debug mode changes in its editor takes the first
+     * debug configuration of its new debug mode.
+     */
+    @ApiStatus.Internal
+    public void keepDebugConfigurationOfDebugModeOnly() {
+        DebugMode other = getDebugMode() == DebugMode.ATTACH ? DebugMode.LAUNCH : DebugMode.ATTACH;
+        getDebugConfigurationIdProperty(other).setValue(this, null);
+        getOwnDapParametersProperty(other).setValue(this, null);
+        if (format.getValue(this) == REFERS_TO_DEBUG_ADAPTER) {
+            format.setValue(this, STORES_ONE_DEBUG_CONFIGURATION);
+        }
+    }
+
+    /**
+     * Returns the id of the launch configuration which the run configuration refers to in the Launch debug mode.
+     *
+     * @return the id, or an empty string for the first launch configuration, and in the Attach debug mode.
+     * @deprecated since 0.31.0, a run configuration stores the debug configuration of its debug mode only (#2559): use
+     * {@link #getDebugMode()} and {@link #getDebugConfigurationId()}.
+     */
+    @Deprecated(since = "0.31.0")
+    public String getLaunchConfigurationId() {
+        return getDebugConfigurationId(DebugMode.LAUNCH);
+    }
+
+    /**
+     * Sets the id of the launch configuration which the run configuration refers to in the Launch debug mode, as a
+     * preset of a plugin sets it, in whatever order it sets the debug mode. In the Attach debug mode the run doesn't
+     * use it, and the run configuration doesn't keep it.
+     *
+     * @param launchConfigurationId the id, or a blank one for the first launch configuration.
+     * @deprecated since 0.31.0, a run configuration stores the debug configuration of its debug mode only (#2559): use
+     * {@link #setDebugMode(DebugMode)} and then {@link #setDebugConfigurationId(String)}.
+     */
+    @Deprecated(since = "0.31.0")
     public void setLaunchConfigurationId(String launchConfigurationId) {
-        this.launchConfigurationId.setValue(this, launchConfigurationId);
+        this.launchConfigurationId.setValue(this, ownValue(launchConfigurationId));
     }
 
     /**
      * Returns the DAP parameters (JSON) of a launch: the run configuration's own ones if it has some, and otherwise the
      * ones of the launch configuration of the debug adapter which it refers to ({@link #findDebugConfiguration}), as
-     * they are written, with {@code ${file}} and {@code ${workspaceFolder}} not filled in: the run fills them.
+     * they are written, with {@code ${file}} and {@code ${workspaceFolder}} not filled in: the run fills them. In the
+     * Attach debug mode, those of the first launch configuration, which the run doesn't send.
      *
      * @return the DAP parameters of a launch, or an empty string if the launch configuration isn't found.
      * @implNote Since 0.31.0, it gives those of the debug configuration when the run configuration has none of its
      * own: setting what it gives back with {@link #setLaunchConfiguration(String)} would make them its own copy, which
      * a later change of the debug configuration doesn't reach. LSP4IJ itself reads them with
-     * {@link #resolveLaunchConfiguration()}.
+     * {@link #resolveLaunchConfiguration()}, and a run reads them through {@link #getDapParameters()}, which calls this
+     * method, which the options of a plugin may override.
+     * @deprecated since 0.31.0, a run configuration has the DAP parameters of its debug mode only (#2559): use
+     * {@link #getDapParameters()}.
      */
+    @Deprecated(since = "0.31.0")
     public String getLaunchConfiguration() {
         return resolveLaunchConfiguration();
     }
@@ -397,33 +546,61 @@ public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase i
 
     /**
      * Sets the run configuration's own DAP parameters (JSON) of a launch, which override the ones of the launch
-     * configuration which it refers to. A blank value refers to them again.
+     * configuration which it refers to, as a preset of a plugin sets them, in whatever order it sets the debug mode. A
+     * blank value refers to them again. In the Attach debug mode the run doesn't use them, and the run configuration
+     * doesn't keep them.
      *
      * @param launchConfiguration the DAP parameters of a launch.
+     * @deprecated since 0.31.0, a run configuration has the DAP parameters of its debug mode only (#2559): use
+     * {@link #setDebugMode(DebugMode)} and then {@link #setDapParameters(String)}.
      */
+    @Deprecated(since = "0.31.0")
     public void setLaunchConfiguration(String launchConfiguration) {
         this.launchConfiguration.setValue(this, ownValue(launchConfiguration));
     }
 
+    /**
+     * Returns the id of the attach configuration which the run configuration refers to in the Attach debug mode.
+     *
+     * @return the id, or an empty string for the first attach configuration, and in the Launch debug mode.
+     * @deprecated since 0.31.0, a run configuration stores the debug configuration of its debug mode only (#2559): use
+     * {@link #getDebugMode()} and {@link #getDebugConfigurationId()}.
+     */
+    @Deprecated(since = "0.31.0")
     public String getAttachConfigurationId() {
-        return attachConfigurationId.getValue(this);
+        return getDebugConfigurationId(DebugMode.ATTACH);
     }
 
+    /**
+     * Sets the id of the attach configuration which the run configuration refers to in the Attach debug mode, as a
+     * preset of a plugin sets it, in whatever order it sets the debug mode. In the Launch debug mode the run doesn't
+     * use it, and the run configuration doesn't keep it.
+     *
+     * @param attachConfigurationId the id, or a blank one for the first attach configuration.
+     * @deprecated since 0.31.0, a run configuration stores the debug configuration of its debug mode only (#2559): use
+     * {@link #setDebugMode(DebugMode)} and then {@link #setDebugConfigurationId(String)}.
+     */
+    @Deprecated(since = "0.31.0")
     public void setAttachConfigurationId(String attachConfigurationId) {
-        this.attachConfigurationId.setValue(this, attachConfigurationId);
+        this.attachConfigurationId.setValue(this, ownValue(attachConfigurationId));
     }
 
     /**
      * Returns the DAP parameters (JSON) of an attach: the run configuration's own ones if it has some, and otherwise
      * the ones of the attach configuration of the debug adapter which it refers to ({@link #findDebugConfiguration}),
-     * as they are written, with {@code ${file}} and {@code ${workspaceFolder}} not filled in: the run fills them.
+     * as they are written, with {@code ${file}} and {@code ${workspaceFolder}} not filled in: the run fills them. In
+     * the Launch debug mode, those of the first attach configuration, which the run doesn't send.
      *
      * @return the DAP parameters of an attach, or an empty string if the attach configuration isn't found.
      * @implNote Since 0.31.0, it gives those of the debug configuration when the run configuration has none of its
      * own: setting what it gives back with {@link #setAttachConfiguration(String)} would make them its own copy, which
      * a later change of the debug configuration doesn't reach. LSP4IJ itself reads them with
-     * {@link #resolveAttachConfiguration()}.
+     * {@link #resolveAttachConfiguration()}, and a run reads them through {@link #getDapParameters()}, which calls this
+     * method, which the options of a plugin may override.
+     * @deprecated since 0.31.0, a run configuration has the DAP parameters of its debug mode only (#2559): use
+     * {@link #getDapParameters()}.
      */
+    @Deprecated(since = "0.31.0")
     public String getAttachConfiguration() {
         return resolveAttachConfiguration();
     }
@@ -441,48 +618,32 @@ public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase i
 
     /**
      * Sets the run configuration's own DAP parameters (JSON) of an attach, which override the ones of the attach
-     * configuration which it refers to. A blank value refers to them again.
+     * configuration which it refers to, as a preset of a plugin sets them, in whatever order it sets the debug mode. A
+     * blank value refers to them again. In the Launch debug mode the run doesn't use them, and the run configuration
+     * doesn't keep them.
      *
      * @param attachConfiguration the DAP parameters of an attach.
+     * @deprecated since 0.31.0, a run configuration has the DAP parameters of its debug mode only (#2559): use
+     * {@link #setDebugMode(DebugMode)} and then {@link #setDapParameters(String)}.
      */
+    @Deprecated(since = "0.31.0")
     public void setAttachConfiguration(String attachConfiguration) {
         this.attachConfiguration.setValue(this, ownValue(attachConfiguration));
     }
 
     /**
-     * Returns the run configuration's own DAP parameters of a launch, as they are stored.
-     *
-     * @return the own DAP parameters of a launch, or an empty string if it has none.
-     */
-    @ApiStatus.Internal
-    public @NotNull String getOwnLaunchConfiguration() {
-        return Objects.requireNonNullElse(launchConfiguration.getValue(this), "");
-    }
-
-    /**
-     * Returns the run configuration's own DAP parameters of an attach, as they are stored.
-     *
-     * @return the own DAP parameters of an attach, or an empty string if it has none.
-     */
-    @ApiStatus.Internal
-    public @NotNull String getOwnAttachConfiguration() {
-        return Objects.requireNonNullElse(attachConfiguration.getValue(this), "");
-    }
-
-    /**
      * Returns the debug configuration of the given debug mode which the run configuration refers to, among those of its
      * debug adapter, and the default ones without a debug adapter: the one of its id
-     * ({@link #getLaunchConfigurationId()} or {@link #getAttachConfigurationId()}), and without an id the first one of
-     * that mode. The default one of a mode stands in for the debug adapter when it has none of that mode, and its id is
-     * found too, as a run configuration created from a file then refers to it (#2482).
+     * ({@link #getDebugConfigurationId(DebugMode)}), and without an id the first one of that mode. The default one of a
+     * mode stands in for the debug adapter when it has none of that mode, and its id is found too, as a run
+     * configuration created from a file then refers to it (#2482).
      *
      * @param debugMode the debug mode.
      * @return the debug configuration, or null if none of its id is found.
      */
     @ApiStatus.Internal
     public @Nullable LaunchConfiguration findDebugConfiguration(@NotNull DebugMode debugMode) {
-        return findDebugConfiguration(getDebugAdapterServer(), debugMode,
-                debugMode == DebugMode.ATTACH ? getAttachConfigurationId() : getLaunchConfigurationId());
+        return findDebugConfiguration(getDebugAdapterServer(), debugMode, getDebugConfigurationId(debugMode));
     }
 
     /**
@@ -523,16 +684,6 @@ public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase i
     private @NotNull String getDebugConfigurationContent(@NotNull DebugMode debugMode) {
         LaunchConfiguration configuration = findDebugConfiguration(debugMode);
         return configuration != null ? Objects.requireNonNullElse(configuration.getContent(), "") : "";
-    }
-
-    /**
-     * Returns the DAP launch/attach parameters according the debugging type.
-     *
-     * @return the DAP launch/attach parameters according the debugging type.
-     */
-    public String getDapParameters() {
-        // Through the getters, which the options of a plugin may override
-        return getDebugMode() == DebugMode.ATTACH ? getAttachConfiguration() : getLaunchConfiguration();
     }
 
     // Mappings settings
@@ -1279,10 +1430,22 @@ public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase i
     }
 
     /**
+     * Returns true if the run configuration may store the debug configurations of both debug modes, as an LSP4IJ before
+     * 0.31.0 and a development build of 0.31.0 stored them, rather than the one of its debug mode only (#2559).
+     *
+     * @return true if the run configuration may store the debug configurations of both debug modes.
+     */
+    @ApiStatus.Internal
+    public boolean mayStoreBothDebugConfigurations() {
+        return format.getValue(this) < STORES_ONE_DEBUG_CONFIGURATION;
+    }
+
+    /**
      * Returns the format of the stored run configuration, for the serializer, which reads and writes the options
      * through their getters and setters: use {@link #isCopyOfDebugAdapter()}.
      *
-     * @return 0 for a copy of the debug adapter, 1 for a run configuration which refers to it.
+     * @return 0 for a copy of the debug adapter, 1 for a run configuration which refers to it, as a development build
+     * of 0.31.0 stored it, and 2 for one which refers to it and stores the debug configuration of its debug mode only.
      */
     @ApiStatus.Internal
     public int getFormat() {
@@ -1292,7 +1455,9 @@ public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase i
     /**
      * Sets the format of the stored run configuration, for the serializer: use {@link #setRefersToDebugAdapter()}.
      *
-     * @param format 0 for a copy of the debug adapter, 1 for a run configuration which refers to it.
+     * @param format 0 for a copy of the debug adapter, 1 for a run configuration which refers to it, as a development
+     *               build of 0.31.0 stored it, and 2 for one which refers to it and stores the debug configuration of
+     *               its debug mode only.
      */
     @ApiStatus.Internal
     public void setFormat(int format) {
@@ -1302,10 +1467,21 @@ public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase i
     /**
      * Marks the run configuration as one whose own values override those of its debug adapter: a new one, or one which
      * the migration examined, which it then doesn't examine again, so that an own value which equals the debug
-     * adapter's on purpose stays.
+     * adapter's on purpose stays. It keeps the debug configuration of its debug mode only, which such a run
+     * configuration stores once ({@link #keepDebugConfigurationOfDebugModeOnly()}).
      */
     @ApiStatus.Internal
     public void setRefersToDebugAdapter() {
+        keepDebugConfigurationOfDebugModeOnly();
+        format.setValue(this, STORES_ONE_DEBUG_CONFIGURATION);
+    }
+
+    /**
+     * Marks the run configuration as one which a development build of 0.31.0 stored: it refers to its debug adapter,
+     * and may store the debug configurations of both debug modes.
+     */
+    @TestOnly
+    public void setStoredByADevelopmentBuild() {
         format.setValue(this, REFERS_TO_DEBUG_ADAPTER);
     }
 
