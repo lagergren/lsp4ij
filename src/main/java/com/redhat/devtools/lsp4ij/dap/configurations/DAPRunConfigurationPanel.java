@@ -36,6 +36,8 @@ import com.redhat.devtools.lsp4ij.dap.descriptors.DebugAdapterServerListener;
 import com.redhat.devtools.lsp4ij.dap.settings.DebugAdapterServerListConfigurable;
 import com.redhat.devtools.lsp4ij.dap.settings.ui.DebugSessionPanel;
 import com.redhat.devtools.lsp4ij.dap.settings.ui.NewDebugAdapterServerDialog;
+import com.redhat.devtools.lsp4ij.settings.ServerReference;
+import com.redhat.devtools.lsp4ij.settings.ServerReferenceChoices;
 import com.redhat.devtools.lsp4ij.settings.ServerTrace;
 import com.redhat.devtools.lsp4ij.settings.ui.DescriptionPanel;
 import org.jetbrains.annotations.ApiStatus;
@@ -54,6 +56,7 @@ import java.awt.FlowLayout;
 import java.awt.event.ItemEvent;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
@@ -130,6 +133,9 @@ public final class DAPRunConfigurationPanel implements Disposable {
     private @NotNull String serverId = "";
     // The id of the debug adapter which the shown run configuration refers to, as it is stored
     private @NotNull String storedServerId = "";
+    // The reference of the shown run configuration to its debug adapter, which finds it in another IDE, where it has
+    // another id, by the choice of the user, its template or its name (#2587)
+    private @Nullable ServerReference storedReference;
     // How the drop-down names the debug adapter which the run configuration refers to, if it isn't found
     private @NotNull String missingDebugAdapterLabel = "";
     // The settings of the debug adapter which the run configuration overrides with its own values
@@ -214,6 +220,10 @@ public final class DAPRunConfigurationPanel implements Disposable {
 
         refreshDebugAdapters();
         DebugAdapterManager.getInstance().addDebugAdapterServerListener(listener);
+        // A debug adapter which the user chose in this IDE, as with the fix of the check of the run configuration:
+        // later, as the choice may come from the drop-down itself, which isn't changed while it tells its own choice
+        ServerReferenceChoices.getInstance(project).addChangeListener(() -> ApplicationManager.getApplication()
+                .invokeLater(this::refreshDebugAdaptersIfShown, ModalityState.any()), this);
     }
 
     public @NotNull JComponent getComponent() {
@@ -229,6 +239,7 @@ public final class DAPRunConfigurationPanel implements Disposable {
         var options = configuration.getOptions();
         serverId = Objects.requireNonNullElse(configuration.getServerId(), "");
         storedServerId = serverId;
+        storedReference = options.getServerReference();
         missingDebugAdapterLabel = options.getMissingDebugAdapterLabel(serverId);
         ownFields = configuration.getOwnDebugAdapterFields();
         copyOfDebugAdapter = options.isCopyOfDebugAdapter();
@@ -267,9 +278,11 @@ public final class DAPRunConfigurationPanel implements Disposable {
         setIfEdited(configuration.getServerId(), serverId, configuration::setServerId);
         boolean clearOwnFields = isClearingOwnFields();
         var debugAdapter = findDebugAdapter();
-        if ((chosen || clearOwnFields) && debugAdapter != null) {
-            // Which names it if it is removed later
-            configuration.getOptions().setLastKnownServerName(debugAdapter.getDisplayName());
+        if ((chosen || clearOwnFields) && debugAdapter != null && debugAdapter.getId().equals(serverId)) {
+            // Which names it if it is removed later, and finds it in another IDE. Not one which stands in for the
+            // debug adapter of another IDE, as one of a shared run configuration (#2587), whose name and template the
+            // file keeps
+            configuration.getOptions().rememberDebugAdapter(debugAdapter);
         }
         configuration.setDebugMode(sessionPanel.getDebugMode());
         setIfEdited(configuration.getWorkingDirectory(), sessionPanel.getWorkingDirectory(),
@@ -330,8 +343,8 @@ public final class DAPRunConfigurationPanel implements Disposable {
      */
     private void refreshDebugAdapters() {
         DebugAdapterServerDefinition debugAdapter = findDebugAdapter();
-        // The one which the run configuration refers to but which isn't found is kept, and the check of the run
-        // configuration says so
+        // The one which the run configuration refers to but which isn't found, or which several match, is kept, and the
+        // check of the run configuration says so
         var missing = debugAdapter == null && DAPRunConfigurationOptions.isDebugAdapterId(serverId)
                 ? Stream.of(new DebugAdapterChoice(serverId, null))
                 : Stream.<DebugAdapterChoice>empty();
@@ -341,9 +354,11 @@ public final class DAPRunConfigurationPanel implements Disposable {
                         .sorted(byName)
                         .map(server -> new DebugAdapterChoice(server.getId(), server)))
                 .toList();
-        // None for a run configuration without a debug adapter: there is no entry for none
+        // None for a run configuration without a debug adapter: there is no entry for none. The debug adapter which
+        // stands in for the one of another IDE (#2587) is selected, while the run configuration keeps its id
+        String selectedId = debugAdapter != null ? debugAdapter.getId() : serverId;
         var selected = choices.stream()
-                .filter(choice -> choice.id().equals(serverId))
+                .filter(choice -> choice.id().equals(selectedId))
                 .findFirst()
                 .orElse(null);
         updating = true;
@@ -397,14 +412,35 @@ public final class DAPRunConfigurationPanel implements Disposable {
     }
 
     /**
-     * Returns the debug adapter which the run configuration refers to.
+     * Returns the debug adapter which the run configuration refers to: the one which it stores is found as the run
+     * configuration finds it, and in another IDE, where it has another id, as the one of a shared run configuration,
+     * by the choice of the user, its template or its name (#2587).
      *
-     * @return the debug adapter, or null if it refers to none, or if it isn't found.
+     * @return the debug adapter, or null if it refers to none, if it isn't found, or if several match it.
      */
     private @Nullable DebugAdapterServerDefinition findDebugAdapter() {
-        return DAPRunConfigurationOptions.isDebugAdapterId(serverId)
-                ? DebugAdapterManager.getInstance().getDebugAdapterServerById(serverId)
-                : null;
+        if (!DAPRunConfigurationOptions.isDebugAdapterId(serverId)) {
+            return null;
+        }
+        return serverId.equals(storedServerId) && storedReference != null
+                ? resolveStoredReference().server()
+                : DebugAdapterManager.getInstance().getDebugAdapterServerById(serverId);
+    }
+
+    private @NotNull ServerReference.Resolution<DebugAdapterServerDefinition> resolveStoredReference() {
+        return storedReference != null && DAPRunConfigurationOptions.isDebugAdapterId(storedServerId)
+                ? DAPRunConfigurationOptions.resolveDebugAdapter(storedReference, project)
+                : new ServerReference.Resolution<>(null, List.of());
+    }
+
+    /**
+     * Returns true if the given debug adapter is one of those which match the debug adapter which the shown run
+     * configuration refers to, which isn't found by its id, as the one of a shared run configuration in another IDE.
+     */
+    private boolean standsInForStoredDebugAdapter(@NotNull DebugAdapterServerDefinition debugAdapter) {
+        return DAPRunConfigurationOptions.isDebugAdapterId(storedServerId)
+                && DebugAdapterManager.getInstance().getDebugAdapterServerById(storedServerId) == null
+                && resolveStoredReference().candidates().contains(debugAdapter);
     }
 
     /**
@@ -418,8 +454,25 @@ public final class DAPRunConfigurationPanel implements Disposable {
      * as Attach for one which only attaches.
      */
     private void chooseDebugAdapter(@NotNull DebugAdapterChoice choice) {
-        serverId = choice.id();
         var debugAdapter = choice.debugAdapter();
+        if (debugAdapter != null && standsInForStoredDebugAdapter(debugAdapter)) {
+            // One of those which match the debug adapter of another IDE, which a shared run configuration refers to
+            // (#2587): the workspace keeps it, at once, as the fix of the check does, and the run configuration keeps
+            // the id of the other IDE, and its debug configurations, those of the same template
+            if (!serverId.equals(storedServerId) && shown != null) {
+                // Back from another debug adapter, which the user chose before
+                sessionPanel.setConfigurationId(DebugMode.LAUNCH, shown.getLaunchConfigurationId());
+                sessionPanel.setConfigurationId(DebugMode.ATTACH, shown.getAttachConfigurationId());
+                sessionPanel.setAttachStartServer(shown.isAttachStartServer());
+            }
+            serverId = storedServerId;
+            ServerReferenceChoices.getInstance(project).choose(ServerReferenceChoices.Kind.DEBUG_ADAPTER,
+                    storedServerId, debugAdapter.getId());
+            showDebugAdapter(debugAdapter);
+            changeListener.run();
+            return;
+        }
+        serverId = choice.id();
         if (debugAdapter != null) {
             sessionPanel.setConfigurationId(DebugMode.LAUNCH, getFirstConfigurationId(debugAdapter, DebugMode.LAUNCH));
             sessionPanel.setConfigurationId(DebugMode.ATTACH, getFirstConfigurationId(debugAdapter, DebugMode.ATTACH));
@@ -616,6 +669,10 @@ public final class DAPRunConfigurationPanel implements Disposable {
         var debugAdapter = choice.debugAdapter();
         if (debugAdapter != null) {
             return debugAdapter.getDisplayName();
+        }
+        if (choice.id().equals(storedServerId) && resolveStoredReference().isAmbiguous()) {
+            // Several of the settings match it, as the one of a shared run configuration in another IDE (#2587)
+            return DAPBundle.message("dap.settings.editor.server.ambiguous", missingDebugAdapterLabel);
         }
         // By its last known name too, as the run configuration which refers to it knows it
         return DAPBundle.message("dap.settings.editor.server.missing",
