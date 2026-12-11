@@ -40,9 +40,9 @@ import java.util.List;
  * scrolls inside the tab, below the tab headers (#2561). As in the tabs of a language server, a tab of fields is in a
  * scroll pane, and the Installer tab, whose JSON editor fills it and scrolls itself, is not, as a scroll pane around a
  * JSON editor breaks its keyboard navigation (#655). The Configuration tab, of fields and of a JSON editor, fills the
- * tab while it is high enough for the fields of the shown debug mode, its JSON editor taking the rest of it, and
- * scrolls otherwise, at its minimum height, so that the JSON editor never grows to the height of its text in the scroll
- * pane.
+ * tab while it is high enough for its fields, its JSON editor taking the rest of it, and scrolls otherwise, at its
+ * minimum height, so that the JSON editor never grows to the height of its text in the scroll pane. Its fields are the
+ * same for both debug modes (#2558).
  */
 public class DebugAdapterSettingsPageScrollTest extends BasePlatformTestCase {
 
@@ -141,7 +141,7 @@ public class DebugAdapterSettingsPageScrollTest extends BasePlatformTestCase {
                 + "high as its text", content.getMinimumSize().height, viewport.getViewSize().height);
     }
 
-    public void testTheConfigurationTabNeedsTheHeightOfTheShownDebugModeOnly() {
+    public void testTheConfigurationTabNeedsTheSameHeightInBothDebugModes() {
         JComponent page = settingsPage();
         var content = (JComponent) select(mainTabs(page), CONFIGURATION_TAB).getView();
         int launchHeight = content.getMinimumSize().height;
@@ -153,10 +153,9 @@ public class DebugAdapterSettingsPageScrollTest extends BasePlatformTestCase {
                 .orElseThrow(() -> new AssertionError("The Configuration tab has the Attach debug mode"))
                 .doClick();
 
-        int attachHeight = content.getMinimumSize().height;
-        assertTrue("The Launch debug mode, which has fewer fields, needs less height, " + launchHeight + ", than the "
-                + "Attach one, " + attachHeight + ", so that the tab doesn't scroll for fields which it doesn't show",
-                launchHeight < attachHeight);
+        // One form, whose fields of an attach are disabled for a launch, rather than hidden (#2558): the tab doesn't
+        // move, and doesn't scroll in one debug mode and not in the other
+        assertEquals(launchHeight, content.getMinimumSize().height);
     }
 
     /**
@@ -194,14 +193,13 @@ public class DebugAdapterSettingsPageScrollTest extends BasePlatformTestCase {
     }
 
     /**
-     * Returns the JSON editor of the DAP parameters of the shown debug mode of the Configuration tab.
+     * Returns the JSON editor of the DAP parameters of the Configuration tab.
      */
     private static @NotNull EditorTextField shownJsonEditor(@NotNull JComponent configurationTab) {
         List<EditorTextField> editors = UIUtil.findComponentsOfType(configurationTab, EditorTextField.class).stream()
                 .filter(DebugAdapterSettingsPageScrollTest::isShown)
                 .toList();
-        assertEquals("The Configuration tab shows the JSON editor of the DAP parameters of its debug mode",
-                1, editors.size());
+        assertEquals("The Configuration tab shows one JSON editor of the DAP parameters", 1, editors.size());
         return editors.getFirst();
     }
 
@@ -233,8 +231,7 @@ public class DebugAdapterSettingsPageScrollTest extends BasePlatformTestCase {
     }
 
     /**
-     * Returns whether the component and all its parents are visible, as the JSON editor of the card of the selected
-     * debug mode is, and not the one of the other card.
+     * Returns whether the component and all its parents are visible.
      */
     private static boolean isShown(@NotNull Component component) {
         for (Component c = component; c != null; c = c.getParent()) {
