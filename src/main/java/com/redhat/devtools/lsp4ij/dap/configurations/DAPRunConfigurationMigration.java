@@ -101,9 +101,11 @@ import static com.redhat.devtools.lsp4ij.dap.descriptors.DebugAdapterDescriptorF
  * </ul>
  * It then drops its own values, and its own DAP parameters, address and port of an attach which equal those of the
  * debug adapter which it refers to. A copy runs with its environment variables and its wait also when they are the
- * default ones, which it compares as its own. Each run configuration is examined once: a new one, and one which a
- * migration examined, are marked ({@link DAPRunConfigurationOptions#isCopyOfDebugAdapter()}), so that an own value
- * which equals the one of its debug adapter on purpose stays. An equal debug adapter is used only if it gives the run
+ * default ones, and with its mappings and those of its debug adapter together, which it compares as its own, also a
+ * copy of a user-defined debug adapter without own values. Each run configuration is converted once: a new one, and
+ * one which a migration converted, are marked ({@link DAPRunConfigurationOptions#isCopyOfDebugAdapter()}), so that an
+ * own value which equals the one of its debug adapter on purpose stays. One which it leaves as it is stays a copy,
+ * which runs as before. An equal debug adapter is used only if it gives the run
  * configuration the DAP parameters, and the address and port of an attach, which it runs with now, and if it has the
  * installer which the run checks now.
  * <p>
@@ -201,7 +203,8 @@ public final class DAPRunConfigurationMigration {
             var own = configuration.getOwnDebugAdapterFields();
             var debugAdapterValues = debugAdapter != null ? of(debugAdapter) : null;
             // A copy which an older LSP4IJ stored runs with its environment variables and its wait also when they are
-            // the default ones, and with the command of its debug adapter only if it has none
+            // the default ones, with the command of its debug adapter only if it has none, and with its mappings and
+            // those of its debug adapter
             boolean copy = options.isCopyOfDebugAdapter();
             String command = own.contains(DebugAdapterField.COMMAND) ? options.getOwnCommand()
                     : debugAdapterValues != null ? debugAdapterValues.command() : "";
@@ -227,7 +230,14 @@ public final class DAPRunConfigurationMigration {
                 readyPattern = debugAdapterValues != null ? debugAdapterValues.debugServerReadyPattern() : "";
             }
             List<ServerMappingSettings> mappings = own.contains(DebugAdapterField.SERVER_MAPPINGS)
-                    ? options.getOwnServerMappings()
+                    ? copy && debugAdapterValues != null
+                    // A copy ran with its own mappings and those of its debug adapter together: those of the debug
+                    // adapter, and its own which they don't have
+                    ? Stream.concat(debugAdapterValues.mappings().stream(), options.getOwnServerMappings().stream()
+                            .filter(mapping -> !debugAdapterValues.mappings().contains(mapping))
+                            .distinct())
+                    .toList()
+                    : options.getOwnServerMappings()
                     : debugAdapterValues != null ? debugAdapterValues.mappings() : List.of();
             return new DebugAdapterValues(command, environment.getEnvs(), environment.isPassParentEnvs(),
                     connectTimeout, readyPattern, mappings);
@@ -427,9 +437,9 @@ public final class DAPRunConfigurationMigration {
                 result.failed().add(name);
                 continue;
             }
-            // Examined: the next migration leaves it as it is
-            configuration.getOptions().setRefersToDebugAdapter();
             if (conversion == null) {
+                // Left as it is, and as an older LSP4IJ ran it, as one of a debug adapter of a plugin, whose mappings
+                // its own ones add to
                 continue;
             }
             logConversion(name, conversion);
@@ -531,7 +541,11 @@ public final class DAPRunConfigurationMigration {
         var own = configuration.getOwnDebugAdapterFields();
         var options = configuration.getOptions();
         var debugAdapter = options.getDebugAdapterServer();
-        if (!canConvert(debugAdapter, own)) {
+        // A copy of a user-defined debug adapter without own values runs without its environment variables and wait,
+        // as one with own values does: it is compared too
+        boolean copyOfUserDefined = options.isCopyOfDebugAdapter()
+                && debugAdapter instanceof UserDefinedDebugAdapterServerDefinition;
+        if (!canConvert(debugAdapter, own) && !copyOfUserDefined) {
             // No own values, or the debug adapter of a plugin, whose own values a plugin sets on purpose, or no debug
             // adapter and no command to make one from
             return null;
@@ -601,7 +615,7 @@ public final class DAPRunConfigurationMigration {
         if (own.contains(DebugAdapterField.INSTALLER_CONFIGURATION)) {
             values.add("an installer");
         }
-        return String.join("; ", values);
+        return values.isEmpty() ? "none" : String.join("; ", values);
     }
 
     /**
@@ -639,7 +653,13 @@ public final class DAPRunConfigurationMigration {
         if (StringUtils.isBlank(installer) || StringUtils.isBlank(candidateInstaller)) {
             return StringUtils.isBlank(installer) && StringUtils.isBlank(candidateInstaller);
         }
-        return isSameJson(installer, candidateInstaller);
+        // In the order of their members, whatever their layout: an installer runs the first task of each object
+        try {
+            return JsonParser.parseString(installer).toString()
+                    .equals(JsonParser.parseString(candidateInstaller).toString());
+        } catch (JsonParseException e) {
+            return normalizeWhitespaces(installer).equals(normalizeWhitespaces(candidateInstaller));
+        }
     }
 
     /**

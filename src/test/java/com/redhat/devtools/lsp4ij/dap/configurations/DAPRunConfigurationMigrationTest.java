@@ -202,8 +202,9 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         assertFalse(copy.isIncludeSystemEnvironmentVariables());
         assertEquals(2000, copy.getConnectTimeout());
         assertEquals("", copy.getDebugServerReadyPattern());
-        assertEquals(List.of(), copy.getLanguageMappings());
-        assertEquals(List.of(patternMapping()), copy.getFileTypeMappings());
+        // The mappings which the run used: its own, and those of its debug adapter, which its own add to
+        assertEquals(List.of(languageMapping()), copy.getLanguageMappings());
+        assertEquals(List.of(fileTypeMapping(), patternMapping()), copy.getFileTypeMappings());
         // The others of its debug adapter
         assertEquals(URL, copy.getUrl());
         assertEquals(INSTALLER, copy.getInstallerConfiguration());
@@ -219,7 +220,7 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         var stored = UserDefinedDebugAdapterServerSettings.getInstance().getSettings(copy.getId());
         assertNotNull("the settings store the copy", stored);
         assertEquals(OTHER_COMMAND, stored.getCommandLine());
-        assertEquals(List.of(patternMapping()), stored.getMappings());
+        assertEquals(List.of(languageMapping(), fileTypeMapping(), patternMapping()), stored.getMappings());
         // Its debug adapter stays as it was
         assertEquals(COMMAND, server.getCommandLine());
     }
@@ -316,7 +317,7 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
 
         assertEmpty(migrate(settings));
 
-        assertKeptButExamined(before, configuration);
+        assertKeptAsACopy(before, configuration);
     }
 
     public void testWithoutACommandARunConfigurationWithoutADebugAdapterIsKept() {
@@ -327,7 +328,7 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
 
         assertEmpty(migrate(settings));
 
-        assertKeptButExamined(before, configuration);
+        assertKeptAsACopy(before, configuration);
     }
 
     // Left as they are
@@ -344,7 +345,7 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
 
         assertEmpty(migrate(settings));
 
-        assertKeptButExamined(before, configuration);
+        assertKeptAsACopy(before, configuration);
     }
 
     public void testASharedRunConfigurationIsKept() {
@@ -744,14 +745,16 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         assertEquals(List.of(fileTypeMapping(), patternMapping(), cjs), copy.getFileTypeMappings());
     }
 
-    public void testAMappingTwiceMakesADebugAdapterOfItsOwn() {
+    public void testAMappingTwiceInACopyIsTheSameAsOnce() {
+        // The run accepts the same files: a copy adds its mappings to those of its debug adapter
         var settings = createSettings("index.js");
-        copyOfServer(settings).setServerMappings(List.of(languageMapping(), fileTypeMapping(), patternMapping(),
+        var configuration = copyOfServer(settings);
+        configuration.setServerMappings(List.of(languageMapping(), fileTypeMapping(), patternMapping(),
                 patternMapping()));
 
-        var copy = assertOneCreated(migrate(settings), SERVER_NAME + " (index.js)", "index.js");
+        assertEmpty(migrate(settings));
 
-        assertEquals(List.of(fileTypeMapping(), patternMapping(), patternMapping()), copy.getFileTypeMappings());
+        assertTheCopyIsDropped(configuration);
     }
 
     // What the run doesn't use doesn't make a debug adapter of its own
@@ -893,6 +896,61 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         assertEquals(copy.getId(), configuration.getServerId());
         assertEquals(Map.of(), copy.getUserEnvironmentVariables());
         assertEquals(EnvironmentVariablesData.DEFAULT, configuration.resolveEnvData());
+    }
+
+    public void testTheMappingsOfACopyAreItsOwnAndThoseOfItsDebugAdapter() {
+        // Copied when the debug adapter had only its file name patterns, which has more mappings now: the run used
+        // both, as its copy adds to those of its debug adapter
+        var settings = createSettings("index.js");
+        var configuration = copyOfServer(settings);
+        configuration.setServerMappings(List.of(patternMapping()));
+
+        assertEmpty(migrate(settings));
+
+        assertTheCopyIsDropped(configuration);
+    }
+
+    public void testAMappingOfACopyWhichItsDebugAdapterHasNotIsKeptWithThoseOfTheDebugAdapter() {
+        var settings = createSettings("index.js");
+        var configuration = copyOfServer(settings);
+        var own = ServerMappingSettings.createFileNamePatternsMappingSettings(List.of("*.cts"), null);
+        configuration.setServerMappings(List.of(own));
+
+        var copy = assertOneCreated(migrate(settings), SERVER_NAME + " (index.js)", "index.js");
+
+        assertEquals(copy.getId(), configuration.getServerId());
+        assertEquals(List.of(languageMapping()), copy.getLanguageMappings());
+        assertEquals(List.of(fileTypeMapping(), patternMapping(), own), copy.getFileTypeMappings());
+    }
+
+    public void testACopyWithoutOwnValuesWhoseDebugAdapterHasEnvironmentVariablesKeepsRunningWithoutThem() {
+        // As an older LSP4IJ stored it when the debug adapter had none: only its id
+        var settings = createSettings("index.js");
+        var configuration = configuration(settings);
+        configuration.setServerId(SERVER_ID);
+        assertEmpty(configuration.getOwnDebugAdapterFields());
+
+        var copy = assertOneCreated(migrate(settings), SERVER_NAME + " (index.js)", "index.js");
+
+        assertEquals(copy.getId(), configuration.getServerId());
+        assertEquals(COMMAND, copy.getCommandLine());
+        assertEquals(Map.of(), copy.getUserEnvironmentVariables());
+        assertEquals(DebugServerWaitStrategy.TIMEOUT, copy.getDebugServerWaitStrategy());
+        assertFalse(configuration.getOptions().isCopyOfDebugAdapter());
+    }
+
+    public void testAnEqualDebugAdapterWhoseInstallerHasItsTasksInAnotherOrderIsNotUsed() {
+        // An installer runs the first task of each object: these two don't run the same tasks
+        server.setInstallerConfiguration("{\"run\": {\"exec\": {}, \"download\": {}}}");
+        equalDebugAdapter("other-order", "Other order")
+                .setInstallerConfiguration("{\"run\": {\"download\": {}, \"exec\": {}}}");
+        var settings = createSettings("index.js");
+        var configuration = copyOfServer(settings);
+        configuration.setCommand(OTHER_COMMAND);
+
+        var copy = assertOneCreated(migrate(settings), SERVER_NAME + " (index.js)", "index.js");
+
+        assertEquals(copy.getId(), configuration.getServerId());
     }
 
     // Only once
@@ -1230,11 +1288,10 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
     }
 
     /**
-     * Asserts that the migration left the run configuration as it was stored before, but for that it examined it.
+     * Asserts that the migration left the run configuration as it was stored before: a copy, which runs as before.
      */
-    private static void assertKeptButExamined(@NotNull String before, @NotNull DAPRunConfiguration configuration) {
-        assertFalse("it is examined", configuration.getOptions().isCopyOfDebugAdapter());
-        configuration.getOptions().setCopyOfDebugAdapter();
+    private static void assertKeptAsACopy(@NotNull String before, @NotNull DAPRunConfiguration configuration) {
+        assertTrue("it is still a copy", configuration.getOptions().isCopyOfDebugAdapter());
         assertEquals(before, JDOMUtil.write(store(configuration)));
     }
 

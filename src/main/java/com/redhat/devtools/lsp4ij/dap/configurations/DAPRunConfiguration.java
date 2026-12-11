@@ -580,9 +580,12 @@ public class DAPRunConfiguration extends DAPRunConfigurationBase<DAPRunConfigura
         var options = getOptions();
         DebugMode debugMode = getDebugMode();
         boolean attach = debugMode == DebugMode.ATTACH;
-        String own = attach ? options.getOwnAttachConfiguration() : options.getOwnLaunchConfiguration();
+        // Through the getters of the options, which those of a plugin may override, as the run reads them: the run
+        // configuration's own ones, else those of the debug configuration
+        String parameters = attach ? options.getAttachConfiguration() : options.getLaunchConfiguration();
         String id = attach ? getAttachConfigurationId() : getLaunchConfigurationId();
-        if (StringUtils.isBlank(own) && StringUtils.isNotBlank(id) && options.findDebugConfiguration(debugMode) == null) {
+        if (StringUtils.isBlank(parameters) && StringUtils.isNotBlank(id)
+                && options.findDebugConfiguration(debugMode) == null) {
             if (getDebugAdapterServer() == null && options.hasDebugAdapterId()) {
                 // The debug configuration is one of the debug adapter which isn't found, which is the cause to fix
                 throw getDebugAdapterNotFoundError();

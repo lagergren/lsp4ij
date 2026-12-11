@@ -11,9 +11,13 @@
 package com.redhat.devtools.lsp4ij.dap.configurations;
 
 import com.intellij.execution.configuration.EnvironmentVariablesData;
+import com.intellij.execution.configurations.ConfigurationFactory;
 import com.intellij.execution.configurations.ConfigurationTypeUtil;
+import com.intellij.execution.configurations.RunConfiguration;
 import com.intellij.execution.executors.DefaultDebugExecutor;
 import com.intellij.execution.runners.ExecutionEnvironmentBuilder;
+import com.intellij.openapi.components.BaseState;
+import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.JDOMUtil;
 import com.intellij.testFramework.LightPlatformTestCase;
 import com.intellij.testFramework.LightVirtualFile;
@@ -502,6 +506,45 @@ public class DAPRunConfigurationOptionsDebugAdapterTest extends LightPlatformTes
         };
 
         assertEquals(EnvironmentVariablesData.create(Map.of("PATH", "/plugin/toolchain"), true), descriptor.envData());
+    }
+
+    public void testTheCheckAcceptsDapParametersWhichTheOptionsOfAPluginGive() throws Exception {
+        var type = ConfigurationTypeUtil.findConfigurationType("DAPConfiguration");
+        assertNotNull(type);
+        var factory = new ConfigurationFactory(type) {
+            @Override
+            public @NotNull String getId() {
+                return "DAPPluginOptionsTest";
+            }
+
+            @Override
+            public @NotNull RunConfiguration createTemplateConfiguration(@NotNull Project project) {
+                return new DAPRunConfiguration(project, this, "Plugin");
+            }
+
+            @Override
+            public @NotNull Class<? extends BaseState> getOptionsClass() {
+                return PluginOptions.class;
+            }
+        };
+        var configuration = (DAPRunConfiguration) factory.createTemplateConfiguration(getProject());
+        configuration.setServerId(SERVER_ID);
+        // An id which the debug adapter doesn't have, with DAP parameters which the options of the plugin give
+        configuration.setLaunchConfigurationId("plugin_launch");
+
+        configuration.checkConfiguration();
+
+        assertEquals("{\"plugin\": true}", configuration.getOptions().getDapParameters());
+    }
+
+    /**
+     * Options of a plugin, which give the DAP parameters of a launch themselves.
+     */
+    public static class PluginOptions extends DAPRunConfigurationOptions {
+        @Override
+        public String getLaunchConfiguration() {
+            return "{\"plugin\": true}";
+        }
     }
 
     private void register(@NotNull DebugAdapterServerDefinition serverDefinition) {
