@@ -12,6 +12,8 @@ package com.redhat.devtools.lsp4ij.dap.configurations;
 
 import com.intellij.execution.configuration.EnvironmentVariablesData;
 import com.intellij.execution.configurations.ConfigurationTypeUtil;
+import com.intellij.execution.executors.DefaultDebugExecutor;
+import com.intellij.execution.runners.ExecutionEnvironmentBuilder;
 import com.intellij.openapi.util.JDOMUtil;
 import com.intellij.testFramework.LightPlatformTestCase;
 import com.intellij.testFramework.LightVirtualFile;
@@ -25,6 +27,7 @@ import com.redhat.devtools.lsp4ij.dap.configurations.DAPRunConfigurationOptions.
 import com.redhat.devtools.lsp4ij.dap.definitions.DebugAdapterServerDefinition;
 import com.redhat.devtools.lsp4ij.dap.definitions.userdefined.UserDefinedDebugAdapterServerDefinition;
 import com.redhat.devtools.lsp4ij.dap.descriptors.DebugAdapterDescriptorFactory;
+import com.redhat.devtools.lsp4ij.dap.descriptors.DefaultDebugAdapterDescriptor;
 import com.redhat.devtools.lsp4ij.server.definition.ServerMapping;
 import com.redhat.devtools.lsp4ij.settings.ServerTrace;
 import com.redhat.devtools.lsp4ij.templates.ServerMappingSettings;
@@ -397,6 +400,108 @@ public class DAPRunConfigurationOptionsDebugAdapterTest extends LightPlatformTes
         server.setUrl("https://example.org/changed");
         assertEquals("https://example.org/changed", copy.getOptions().resolveServerUrl());
         assertEquals(ATTACH.getContent(), copy.getOptions().getDapParameters());
+    }
+
+    public void testANewRunConfigurationIsStoredAsOneWhichRefersToItsDebugAdapter() throws Exception {
+        var configuration = create(SERVER_ID);
+        var read = create(null);
+        // As the platform reads stored options: into new ones
+        read.getOptions().setCopyOfDebugAdapter();
+
+        read.readExternal(JDOMUtil.load(serialize(configuration)));
+
+        assertFalse(configuration.getOptions().isCopyOfDebugAdapter());
+        assertFalse("it is stored as one which refers to its debug adapter: " + serialize(configuration),
+                read.getOptions().isCopyOfDebugAdapter());
+    }
+
+    public void testACopyOfAnOlderLsp4ijRunsWithoutTheEnvironmentAndTheWaitOfItsDebugAdapter() {
+        // As an LSP4IJ before 0.31.0 stored it, with no environment variables and no wait, which it copied from its
+        // debug adapter, and which it isn't migrated from, being shared
+        var configuration = create(SERVER_ID);
+        configuration.setCommand(COMMAND);
+        configuration.getOptions().setCopyOfDebugAdapter();
+
+        assertEquals(EnvironmentVariablesData.DEFAULT, configuration.resolveEnvData());
+        assertEquals(DebugServerWait.NONE, configuration.getOptions().resolveDebugServerWait());
+
+        // Once it refers to its debug adapter, it gets them
+        configuration.getOptions().setRefersToDebugAdapter();
+        assertEquals(EnvironmentVariablesData.create(Map.of("DAP_REFERS_TEST", "adapter"), false),
+                configuration.resolveEnvData());
+        assertEquals(new DebugServerWait(DebugServerWaitStrategy.TIMEOUT, 3000, ""),
+                configuration.getOptions().resolveDebugServerWait());
+    }
+
+    public void testALaunchAndAnAttachWithTheSameIdAreFoundByTheirDebugMode() {
+        var launch = new LaunchConfiguration("local", "Local launch", "{\"request\": \"launch\"}", DebugMode.LAUNCH);
+        var attach = new LaunchConfiguration("local", "Local attach", "{\"request\": \"attach\"}", DebugMode.ATTACH);
+        server.setLaunchConfigurations(List.of(launch, attach));
+
+        assertSame(attach, DAPRunConfigurationOptions.findDebugConfiguration(server, DebugMode.ATTACH, "local"));
+        assertSame(launch, DAPRunConfigurationOptions.findDebugConfiguration(server, DebugMode.LAUNCH, "local"));
+    }
+
+    public void testTheDapParametersComeThroughTheGettersWhichAPluginOverrides() {
+        var options = new DAPRunConfigurationOptions() {
+            @Override
+            public String getLaunchConfiguration() {
+                return "{\"plugin\": true}";
+            }
+        };
+
+        assertEquals("{\"plugin\": true}", options.getDapParameters());
+    }
+
+    public void testOwnMappingsCanBeChangedThroughTheirGetterAsBefore() {
+        var configuration = create(SERVER_ID);
+        configuration.setServerMappings(new ArrayList<>(List.of(fileNamePatterns("*.own"))));
+
+        configuration.getServerMappings().add(fileNamePatterns("*.more"));
+
+        assertEquals(List.of(fileNamePatterns("*.own"), fileNamePatterns("*.more")),
+                configuration.getOptions().getOwnServerMappings());
+        // Without a debug adapter with mappings, a run configuration without own ones gets them through its getter too
+        var withoutDebugAdapter = create(null);
+        withoutDebugAdapter.getServerMappings().add(fileNamePatterns("*.added"));
+        assertEquals(List.of(fileNamePatterns("*.added")), withoutDebugAdapter.getOptions().getOwnServerMappings());
+    }
+
+    public void testOwnMappingsOverrideThoseOfTheDebugAdapterForBreakpoints() throws Exception {
+        var configuration = create(SERVER_ID);
+        configuration.setServerMappings(new ArrayList<>(List.of(fileNamePatterns("*.ts"))));
+        var environment = ExecutionEnvironmentBuilder.create(getProject(),
+                DefaultDebugExecutor.getDebugExecutorInstance(), configuration).build();
+        var descriptor = new DefaultDebugAdapterDescriptor(configuration.getOptions(), environment, server);
+
+        assertTrue(descriptor.isDebuggableFile(new LightVirtualFile("main.ts"), getProject()));
+        assertFalse("not a file of the debug adapter's mappings",
+                descriptor.isDebuggableFile(new LightVirtualFile("index.js"), getProject()));
+
+        // A copy which an older LSP4IJ stored adds them to those of its debug adapter, as it did
+        configuration.getOptions().setCopyOfDebugAdapter();
+        assertTrue(descriptor.isDebuggableFile(new LightVirtualFile("index.js"), getProject()));
+    }
+
+    public void testTheEnvironmentComesThroughTheGetterWhichAPluginOverrides() throws Exception {
+        var type = ConfigurationTypeUtil.findConfigurationType("DAPConfiguration");
+        assertNotNull(type);
+        var configuration = new DAPRunConfiguration(getProject(), type.getConfigurationFactories()[0], "Plugin") {
+            @Override
+            public @NotNull EnvironmentVariablesData getEnvData() {
+                return EnvironmentVariablesData.create(Map.of("PATH", "/plugin/toolchain"), true);
+            }
+        };
+        configuration.setServerId(SERVER_ID);
+        var environment = ExecutionEnvironmentBuilder.create(getProject(),
+                DefaultDebugExecutor.getDebugExecutorInstance(), configuration).build();
+        var descriptor = new DefaultDebugAdapterDescriptor(configuration.getOptions(), environment, server) {
+            EnvironmentVariablesData envData() {
+                return getEnvData();
+            }
+        };
+
+        assertEquals(EnvironmentVariablesData.create(Map.of("PATH", "/plugin/toolchain"), true), descriptor.envData());
     }
 
     private void register(@NotNull DebugAdapterServerDefinition serverDefinition) {

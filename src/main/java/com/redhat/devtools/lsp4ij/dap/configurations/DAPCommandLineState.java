@@ -208,12 +208,10 @@ public class DAPCommandLineState extends CommandLineState implements CommandLine
     public @NotNull Map<String, String> getStartEnvironment() {
         Map<String, String> variables = Map.of();
         boolean includeSystemEnvironmentVariables = true;
-        var runProfile = getEnvironment().getRunProfile();
         EnvironmentVariablesData envData = null;
-        if (runProfile instanceof DAPRunConfiguration runConfiguration) {
-            // Those of the run configuration, else those of its debug adapter
-            envData = runConfiguration.resolveEnvData();
-        } else if (runProfile instanceof EnvironmentVariablesDataConfigurable configurable) {
+        if (getEnvironment().getRunProfile() instanceof EnvironmentVariablesDataConfigurable configurable) {
+            // Through the getter, as the descriptor starts the process: the one of a DAP run configuration gives its
+            // own ones, else those of its debug adapter
             envData = configurable.getEnvData();
         }
         if (envData != null) {

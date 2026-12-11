@@ -56,6 +56,9 @@ public class DAPRunConfiguration extends DAPRunConfigurationBase<DAPRunConfigura
                                   @NotNull ConfigurationFactory factory,
                                   @NotNull String name) {
         super(project, factory, name);
+        // A new run configuration, whose own values override those of its debug adapter. Stored options are read into
+        // new ones, without it if an older LSP4IJ stored them
+        getOptions().setRefersToDebugAdapter();
     }
 
     @NotNull
@@ -176,7 +179,9 @@ public class DAPRunConfiguration extends DAPRunConfigurationBase<DAPRunConfigura
      */
     @ApiStatus.Internal
     public @NotNull EnvironmentVariablesData resolveEnvData() {
-        if (!EnvironmentVariablesData.DEFAULT.equals(envData)) {
+        if (!EnvironmentVariablesData.DEFAULT.equals(envData) || getOptions().isCopyOfDebugAdapter()) {
+            // Its own ones, or none, which an older LSP4IJ copied from the debug adapter, as one which isn't migrated,
+            // being shared, still runs with
             return envData;
         }
         if (getOptions().getDebugAdapterServer() instanceof UserDefinedDebugAdapterServerDefinition server) {
@@ -212,12 +217,13 @@ public class DAPRunConfiguration extends DAPRunConfigurationBase<DAPRunConfigura
 
     /**
      * Removes the run configuration's own values of the settings of the debug adapter: it then uses those of its debug
-     * adapter.
+     * adapter, also if an older LSP4IJ stored it with a copy of its debug adapter.
      */
     @ApiStatus.Internal
     public void clearOwnDebugAdapterFields() {
         getOptions().clearOwnDebugAdapterFields();
         envData = EnvironmentVariablesData.DEFAULT;
+        getOptions().setRefersToDebugAdapter();
     }
 
     /**
@@ -341,15 +347,16 @@ public class DAPRunConfiguration extends DAPRunConfigurationBase<DAPRunConfigura
      * Returns the mappings of the files which the debug adapter debugs: the run configuration's own ones, if it has
      * some, and otherwise the ones of its debug adapter.
      *
-     * @return the mappings, as copies, which a change doesn't store.
+     * @return the run configuration's own mappings as they are stored, which a change changes as before 0.31.0, also
+     * when there are none and its debug adapter has none either, or else copies of those of its debug adapter, which
+     * can't be changed.
      * @deprecated since 0.31.0, the mappings belong to the debug adapter which the run configuration refers to
      * ({@link #getServerId()}): a run configuration has its own ones only to override them.
      */
     @NotNull
     @Deprecated(since = "0.31.0")
     public List<ServerMappingSettings> getServerMappings() {
-        // Copies, so that a caller which changes them doesn't change the mappings of the debug adapter
-        return getOptions().resolveServerMappings().stream().map(ServerMappingSettings::copy).toList();
+        return getOptions().getServerMappings();
     }
 
     public void setServerMappings(@NotNull List<ServerMappingSettings> serverMappings) {

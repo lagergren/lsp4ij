@@ -146,8 +146,8 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
 
         Element stored = store(configuration);
         // The name names it if it is removed later, and isn't an own value of its name
-        assertEquals(Set.of("serverId", "lastKnownServerName", "launchConfigurationId", "attachConfigurationId",
-                "attachStartServer"), optionNames(stored));
+        assertEquals(Set.of("format", "serverId", "lastKnownServerName", "launchConfigurationId",
+                "attachConfigurationId", "attachStartServer"), optionNames(stored));
         assertEquals("Panel test", configuration.getOptions().getLastKnownServerName());
         assertEmpty("no environment variables", envs(stored));
         assertEquals(SERVER_ID, configuration.getServerId());
@@ -176,7 +176,7 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
         editor.resetFrom(configuration);
         editor.applyTo(configuration);
 
-        assertEquals(Set.of(), optionNames(store(configuration)));
+        assertEquals("only that it refers to a debug adapter", Set.of("format"), optionNames(store(configuration)));
     }
 
     public void testSavingARunConfigurationAgainStoresNoSettingOfItsDebugAdapter() throws Exception {
@@ -191,7 +191,7 @@ public class DAPRunConfigurationPanelTest extends BasePlatformTestCase {
             roundEditor.resetFrom(configuration);
             roundEditor.applyTo(configuration);
 
-            assertEquals("after round " + round, Set.of("serverId", "launchConfigurationId", "file"),
+            assertEquals("after round " + round, Set.of("format", "serverId", "launchConfigurationId", "file"),
                     optionNames(store(configuration)));
             assertEquals("after round " + round, EnumSet.noneOf(DebugAdapterField.class),
                     configuration.getOwnDebugAdapterFields());

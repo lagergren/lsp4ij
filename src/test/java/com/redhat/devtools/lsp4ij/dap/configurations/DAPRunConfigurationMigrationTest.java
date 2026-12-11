@@ -41,6 +41,7 @@ import com.redhat.devtools.lsp4ij.dap.DebugMode;
 import com.redhat.devtools.lsp4ij.dap.DebugServerWaitStrategy;
 import com.redhat.devtools.lsp4ij.dap.LaunchConfiguration;
 import com.redhat.devtools.lsp4ij.dap.configurations.DAPRunConfigurationOptions.DebugAdapterField;
+import com.redhat.devtools.lsp4ij.dap.configurations.DAPRunConfigurationOptions.DebugServerWait;
 import com.redhat.devtools.lsp4ij.dap.definitions.DebugAdapterServerDefinition;
 import com.redhat.devtools.lsp4ij.dap.definitions.userdefined.UserDefinedDebugAdapterServerDefinition;
 import com.redhat.devtools.lsp4ij.dap.descriptors.DebugAdapterDescriptorFactory;
@@ -148,7 +149,8 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
 
         assertEmpty(migrate(settings));
 
-        assertEquals(Set.of("serverId", "lastKnownServerName", "file", "launchConfigurationId", "attachConfigurationId"),
+        assertEquals(Set.of("format", "serverId", "lastKnownServerName", "file", "launchConfigurationId",
+                        "attachConfigurationId"),
                 optionNames(store(configuration)));
         assertEmpty("no environment variables", envs(store(configuration)));
         assertEquals(SERVER_ID, configuration.getServerId());
@@ -191,7 +193,8 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         var copy = assertOneCreated(created, SERVER_NAME + " (index.js) (2)", "index.js");
         assertEquals(copy.getId(), configuration.getServerId());
         assertEquals(EnumSet.noneOf(DebugAdapterField.class), configuration.getOwnDebugAdapterFields());
-        assertEquals(Set.of("serverId", "lastKnownServerName", "file", "launchConfigurationId", "attachConfigurationId"),
+        assertEquals(Set.of("format", "serverId", "lastKnownServerName", "file", "launchConfigurationId",
+                        "attachConfigurationId"),
                 optionNames(store(configuration)));
         // The values of the run configuration
         assertEquals(OTHER_COMMAND, copy.getCommandLine());
@@ -264,7 +267,8 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         assertEquals(debugAdapter.getId(), configuration.getServerId());
         assertEquals(COMMAND, debugAdapter.getCommandLine());
         assertEquals(URL, debugAdapter.getUrl());
-        assertEquals(INSTALLER, debugAdapter.getInstallerConfiguration());
+        assertNull("not its own installer, which a run without a debug adapter never ran",
+                debugAdapter.getInstallerConfiguration());
         assertEquals(DebugServerWaitStrategy.TRACE, debugAdapter.getDebugServerWaitStrategy());
         assertEquals(READY_PATTERN, debugAdapter.getDebugServerReadyPattern());
         assertTrue(debugAdapter.isIncludeSystemEnvironmentVariables());
@@ -283,7 +287,8 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         assertEquals("", configuration.getOptions().getOwnLaunchConfiguration());
         assertEquals("", configuration.getOptions().getOwnAttachConfiguration());
         assertEquals(LAUNCH, configuration.getLaunchConfiguration());
-        assertEquals(Set.of("serverId", "lastKnownServerName", "file", "launchConfigurationId", "attachConfigurationId"),
+        assertEquals(Set.of("format", "serverId", "lastKnownServerName", "file", "launchConfigurationId",
+                        "attachConfigurationId"),
                 optionNames(store(configuration)));
     }
 
@@ -311,7 +316,7 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
 
         assertEmpty(migrate(settings));
 
-        assertEquals(before, JDOMUtil.write(store(configuration)));
+        assertKeptButExamined(before, configuration);
     }
 
     public void testWithoutACommandARunConfigurationWithoutADebugAdapterIsKept() {
@@ -322,7 +327,7 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
 
         assertEmpty(migrate(settings));
 
-        assertEquals(before, JDOMUtil.write(store(configuration)));
+        assertKeptButExamined(before, configuration);
     }
 
     // Left as they are
@@ -339,7 +344,7 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
 
         assertEmpty(migrate(settings));
 
-        assertEquals(before, JDOMUtil.write(store(configuration)));
+        assertKeptButExamined(before, configuration);
     }
 
     public void testASharedRunConfigurationIsKept() {
@@ -416,6 +421,11 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         assertTrue(DAPRunConfigurationMigration.isSameJson("{\"port\": 9229}", "{\"port\":9229.0}"));
     }
 
+    public void testANumberWhichABigDecimalCannotHoldIsComparedAsItIsWritten() {
+        assertTrue(DAPRunConfigurationMigration.isSameJson("{\"n\": 1e2147483648}", "{\"n\":1e2147483648}"));
+        assertFalse(DAPRunConfigurationMigration.isSameJson("{\"n\": 1e2147483648}", "{\"n\": 1}"));
+    }
+
     public void testAnAddressAndPortOfAnAttachWhichAreThoseOfTheDebugAdapterAreDropped() {
         var settings = createSettings("index.js");
         var configuration = copyOfServer(settings);
@@ -446,8 +456,8 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
 
         // As the workspace stores it at its next save
         Element stored = storedByRunManager("index.js");
-        assertEquals(Set.of("serverId", "lastKnownServerName", "file", "workingDirectory", "launchConfigurationId",
-                "attachConfigurationId", "serverTrace"), optionNames(stored));
+        assertEquals(Set.of("format", "serverId", "lastKnownServerName", "file", "workingDirectory",
+                "launchConfigurationId", "attachConfigurationId", "serverTrace"), optionNames(stored));
         assertEmpty("no environment variables", envs(stored));
         assertEquals(SERVER_ID, configuration(settings).getServerId());
         assertEmpty("nothing created, nothing to tell", notifications);
@@ -524,8 +534,9 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         var factory = DAPConfigurationType.getInstance().getConfigurationFactories()[0];
         var template = (DAPRunConfiguration) runManager.getConfigurationTemplate(factory).getConfiguration();
         try {
-            // A copy which equals its debug adapter
+            // A copy which equals its debug adapter, as an older LSP4IJ stored it
             copyOf(template);
+            template.getOptions().setCopyOfDebugAdapter();
             var settings = addToRunManager(createSettings("index.js"));
             copyOfServer(settings).setCommand(OTHER_COMMAND);
 
@@ -593,7 +604,8 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         assertEquals(OTHER_COMMAND, ((UserDefinedDebugAdapterServerDefinition) copy).getCommandLine());
         assertEquals(SERVER_NAME + " (index.js)", selectedDebugAdapter(editor));
         assertEquals(EnumSet.noneOf(DebugAdapterField.class), configuration.getOwnDebugAdapterFields());
-        assertEquals(Set.of("serverId", "lastKnownServerName", "file", "launchConfigurationId", "attachConfigurationId"),
+        assertEquals(Set.of("format", "serverId", "lastKnownServerName", "file", "launchConfigurationId",
+                        "attachConfigurationId"),
                 optionNames(store(configuration)));
     }
 
@@ -841,6 +853,77 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
         assertFalse(second.getId().equals(configuration.getServerId()));
     }
 
+    public void testAnEqualDebugAdapterWithAnotherInstallerIsNotUsed() {
+        // Its installer would check and install another debug adapter before each run
+        equalDebugAdapter("other-installer", "Other installer").setInstallerConfiguration("{\"name\": \"Other\"}");
+        var settings = createSettings("index.js");
+        var configuration = copyOfServer(settings);
+        configuration.setCommand(OTHER_COMMAND);
+
+        var copy = assertOneCreated(migrate(settings), SERVER_NAME + " (index.js)", "index.js");
+
+        assertEquals(copy.getId(), configuration.getServerId());
+        assertEquals(INSTALLER, copy.getInstallerConfiguration());
+    }
+
+    // A copy runs with its environment and its wait also when they are the default ones
+
+    public void testACopyWithoutAWaitWhoseDebugAdapterNowWaitsKeepsRunningWithoutOne() {
+        var settings = createSettings("index.js");
+        var configuration = copyOfServer(settings);
+        // Copied when the debug adapter waited for nothing, which waits for a trace now
+        configuration.setDebugServerWaitStrategy(DebugServerWaitStrategy.TIMEOUT);
+        configuration.setDebugServerReadyPattern("");
+
+        var copy = assertOneCreated(migrate(settings), SERVER_NAME + " (index.js)", "index.js");
+
+        assertEquals(copy.getId(), configuration.getServerId());
+        assertEquals(DebugServerWaitStrategy.TIMEOUT, copy.getDebugServerWaitStrategy());
+        assertEquals(0, copy.getConnectTimeout());
+        assertEquals(DebugServerWait.NONE, configuration.getOptions().resolveDebugServerWait());
+    }
+
+    public void testACopyWithoutEnvironmentVariablesWhoseDebugAdapterNowHasSomeKeepsRunningWithoutThem() {
+        var settings = createSettings("index.js");
+        var configuration = copyOfServer(settings);
+        configuration.setEnvData(EnvironmentVariablesData.DEFAULT);
+
+        var copy = assertOneCreated(migrate(settings), SERVER_NAME + " (index.js)", "index.js");
+
+        assertEquals(copy.getId(), configuration.getServerId());
+        assertEquals(Map.of(), copy.getUserEnvironmentVariables());
+        assertEquals(EnvironmentVariablesData.DEFAULT, configuration.resolveEnvData());
+    }
+
+    // Only once
+
+    public void testARunConfigurationOfThisLsp4ijIsLeftAsItIs() {
+        // An own command which equals the one of its debug adapter, on purpose, so that a change of the debug adapter
+        // doesn't reach it
+        var settings = createNewSettings("index.js");
+        var configuration = configuration(settings);
+        configuration.setServerId(SERVER_ID);
+        configuration.setCommand(COMMAND);
+
+        assertEmpty(migrateAll(settings).reused());
+
+        assertEquals(EnumSet.of(DebugAdapterField.COMMAND), configuration.getOwnDebugAdapterFields());
+    }
+
+    public void testARunConfigurationWhichTheMigrationExaminedIsNotExaminedAgain() {
+        var settings = createSettings("index.js");
+        copyOfServer(settings);
+        migrate(settings);
+        var configuration = configuration(settings);
+        assertFalse(configuration.getOptions().isCopyOfDebugAdapter());
+        // Then given an own command which equals the one of its debug adapter, on purpose
+        configuration.setCommand(COMMAND);
+
+        migrate(settings);
+
+        assertEquals(EnumSet.of(DebugAdapterField.COMMAND), configuration.getOwnDebugAdapterFields());
+    }
+
     // What the notification tells
 
     public void testTheNotificationListsTheRunConfigurationsWhichNowUseAnotherDebugAdapter() {
@@ -998,7 +1081,19 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
                 .toList();
     }
 
+    /**
+     * Creates a run configuration as an LSP4IJ before 0.31.0 stored it, which the migration examines.
+     */
     private @NotNull RunnerAndConfigurationSettings createSettings(@NotNull String name) {
+        var settings = createNewSettings(name);
+        configuration(settings).getOptions().setCopyOfDebugAdapter();
+        return settings;
+    }
+
+    /**
+     * Creates a run configuration as this LSP4IJ does, which the migration leaves as it is.
+     */
+    private @NotNull RunnerAndConfigurationSettings createNewSettings(@NotNull String name) {
         var factory = DAPConfigurationType.getInstance().getConfigurationFactories()[0];
         return RunManager.getInstance(getProject()).createConfiguration(name, factory);
     }
@@ -1032,7 +1127,7 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
 
     /**
      * Adds to the settings a debug adapter with the values of a copy of the debug adapter of the test with
-     * {@link #OTHER_COMMAND}, and its debug configurations and attach.
+     * {@link #OTHER_COMMAND}, and its debug configurations, attach and installer.
      */
     private static @NotNull UserDefinedDebugAdapterServerDefinition equalDebugAdapter(@NotNull String id,
                                                                                       @NotNull String name) {
@@ -1046,6 +1141,7 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
                 new LaunchConfiguration("attach_js", "Attach to Node.js", ATTACH, DebugMode.ATTACH)));
         debugAdapter.setAttachAddress("localhost");
         debugAdapter.setAttachPort("$port");
+        debugAdapter.setInstallerConfiguration(INSTALLER);
         DebugAdapterManager.getInstance().addDebugAdapterServerWithoutNotification(debugAdapter);
         return debugAdapter;
     }
@@ -1131,6 +1227,15 @@ public class DAPRunConfigurationMigrationTest extends BasePlatformTestCase {
     private static @NotNull List<Element> envs(@NotNull Element stored) {
         var envs = stored.getChild("envs");
         return envs != null ? envs.getChildren() : List.of();
+    }
+
+    /**
+     * Asserts that the migration left the run configuration as it was stored before, but for that it examined it.
+     */
+    private static void assertKeptButExamined(@NotNull String before, @NotNull DAPRunConfiguration configuration) {
+        assertFalse("it is examined", configuration.getOptions().isCopyOfDebugAdapter());
+        configuration.getOptions().setCopyOfDebugAdapter();
+        assertEquals(before, JDOMUtil.write(store(configuration)));
     }
 
     private static @NotNull Set<String> optionNames(@NotNull Element stored) {

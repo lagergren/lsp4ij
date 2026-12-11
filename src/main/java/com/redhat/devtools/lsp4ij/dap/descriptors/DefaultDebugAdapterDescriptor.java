@@ -27,7 +27,6 @@ import com.intellij.openapi.vfs.VirtualFile;
 import com.redhat.devtools.lsp4ij.dap.DAPBundle;
 import com.redhat.devtools.lsp4ij.dap.DebugMode;
 import com.redhat.devtools.lsp4ij.dap.client.LaunchUtils;
-import com.redhat.devtools.lsp4ij.dap.configurations.DAPRunConfiguration;
 import com.redhat.devtools.lsp4ij.dap.configurations.DAPRunConfigurationOptions;
 import com.redhat.devtools.lsp4ij.dap.configurations.options.EnvironmentVariablesDataConfigurable;
 import com.redhat.devtools.lsp4ij.dap.configurations.options.FileOptionConfigurable;
@@ -127,12 +126,9 @@ public class DefaultDebugAdapterDescriptor extends DebugAdapterDescriptor {
     }
 
     protected @Nullable EnvironmentVariablesData getEnvData() {
-        var runProfile = environment.getRunProfile();
-        if (runProfile instanceof DAPRunConfiguration runConfiguration) {
-            // Those of the run configuration, else those of its debug adapter
-            return runConfiguration.resolveEnvData();
-        }
-        if (runProfile instanceof EnvironmentVariablesDataConfigurable runConfiguration) {
+        // Through the getter, which a run configuration of a plugin may override: the one of a DAP run configuration
+        // gives its own ones, else those of its debug adapter
+        if (environment.getRunProfile() instanceof EnvironmentVariablesDataConfigurable runConfiguration) {
             return runConfiguration.getEnvData();
         }
         return null;
@@ -277,6 +273,13 @@ public class DefaultDebugAdapterDescriptor extends DebugAdapterDescriptor {
     public boolean isDebuggableFile(
             @NotNull VirtualFile file,
             @NotNull Project project) {
+        if (options instanceof DAPRunConfigurationOptions dapOptions && !dapOptions.getOwnServerMappings().isEmpty()
+                && !dapOptions.isCopyOfDebugAdapter()) {
+            // The run configuration's own mappings override those of its debug adapter. A copy which an older LSP4IJ
+            // stored adds to them, as it did
+            return dapOptions.isDebuggableFile(file, project);
+        }
+
         if (getServerDefinition() != null
                 && super.isDebuggableFile(file, project)) {
             return true;

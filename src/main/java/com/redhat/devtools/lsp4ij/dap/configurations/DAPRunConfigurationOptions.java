@@ -35,6 +35,7 @@ import com.redhat.devtools.lsp4ij.templates.ServerMappingSettings;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.TestOnly;
 import org.jetbrains.jps.model.fileTypes.FileNameMatcherFactory;
 
 import java.nio.file.InvalidPathException;
@@ -212,6 +213,17 @@ public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase i
     // Installer settings
     private final StoredProperty<String> installerConfiguration = string(null)
             .provideDelegate(this, "installerConfiguration");
+
+    private static final int COPIES_DEBUG_ADAPTER = 0;
+
+    private static final int REFERS_TO_DEBUG_ADAPTER = 1;
+
+    // REFERS_TO_DEBUG_ADAPTER once the own values of the run configuration override those of its debug adapter: in a
+    // new run configuration, and in one which the migration examined. An older LSP4IJ, which stored a copy of the debug
+    // adapter, stored none, and the platform reads stored options into new ones, so that it reads as
+    // COPIES_DEBUG_ADAPTER
+    private final StoredProperty<Integer> format = property(COPIES_DEBUG_ADAPTER)
+            .provideDelegate(this, "format");
 
     // Configuration settings
 
@@ -494,8 +506,9 @@ public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase i
             LaunchConfiguration first = findFirst(configurations, debugMode);
             return first != null ? first : findFirst(DEFAULT_LAUNCH_CONFIGURATIONS, debugMode);
         }
+        // Of the debug mode too: a launch and an attach of a debug adapter may have the same id
         return Stream.concat(configurations.stream(), DEFAULT_LAUNCH_CONFIGURATIONS.stream())
-                .filter(configuration -> id.equals(configuration.getId()))
+                .filter(configuration -> id.equals(configuration.getId()) && configuration.getType() == debugMode)
                 .findFirst()
                 .orElse(null);
     }
@@ -518,7 +531,8 @@ public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase i
      * @return the DAP launch/attach parameters according the debugging type.
      */
     public String getDapParameters() {
-        return getDebugMode() == DebugMode.ATTACH ? resolveAttachConfiguration() : resolveLaunchConfiguration();
+        // Through the getters, which the options of a plugin may override
+        return getDebugMode() == DebugMode.ATTACH ? getAttachConfiguration() : getLaunchConfiguration();
     }
 
     // Mappings settings
@@ -527,12 +541,18 @@ public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase i
      * Returns the mappings of the files which the debug adapter debugs: the run configuration's own ones, if it has
      * some, and otherwise the ones of its debug adapter.
      *
-     * @return the mappings, as copies, which a change doesn't store.
+     * @return the run configuration's own mappings as they are stored, which a change changes as before 0.31.0, also
+     * when there are none and its debug adapter has none either, or else copies of those of its debug adapter, which
+     * can't be changed.
      * @deprecated since 0.31.0, the mappings belong to the debug adapter which the run configuration refers to
      * ({@link #getServerId()}): a run configuration has its own ones only to override them.
      */
     @Deprecated(since = "0.31.0")
     public List<ServerMappingSettings> getServerMappings() {
+        List<ServerMappingSettings> own = serverMappings.getValue(this);
+        if (own != null && (!own.isEmpty() || resolveServerMappings().isEmpty())) {
+            return own;
+        }
         // Copies, so that a caller which changes them doesn't change the mappings of the debug adapter, and that
         // setServerMappings(getServerMappings()) doesn't share them with it
         return resolveServerMappings().stream().map(ServerMappingSettings::copy).toList();
@@ -863,6 +883,12 @@ public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase i
             // of a TRACE which an older LSP4IJ stored, is written again as it was read rather than lost
             return own;
         }
+        if (isCopyOfDebugAdapter()) {
+            // No wait, which an older LSP4IJ copied from the debug adapter, as one which isn't migrated, being shared,
+            // still runs with, rather than the current wait of the debug adapter, for a command which may not print
+            // what it waits for
+            return DebugServerWait.NONE;
+        }
         if (getDebugAdapterServer() instanceof UserDefinedDebugAdapterServerDefinition server) {
             return DebugServerWait.ofDebugAdapter(server.getConnectTimeout(), server.getDebugServerReadyPattern());
         }
@@ -1057,7 +1083,19 @@ public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase i
      * @return the extractor, or null if there is no debug server ready pattern.
      */
     public @Nullable NetworkAddressExtractor getNetworkAddressExtractor() {
-        String pattern = resolveDebugServerWait().readyPattern();
+        return getNetworkAddressExtractor(resolveDebugServerWait().readyPattern());
+    }
+
+    /**
+     * Returns the extractor of the address which the debug adapter prints when it is ready, for the given debug server
+     * ready pattern, which the caller read with the strategy of the same wait, as a change of the settings of the debug
+     * adapter may come between two reads.
+     *
+     * @param pattern the debug server ready pattern.
+     * @return the extractor, or null if the pattern is blank.
+     */
+    @ApiStatus.Internal
+    public @Nullable NetworkAddressExtractor getNetworkAddressExtractor(@Nullable String pattern) {
         if (StringUtils.isBlank(pattern)) {
             return null;
         }
@@ -1224,6 +1262,59 @@ public class DAPRunConfigurationOptions extends DAPRunConfigurationOptionsBase i
 
         // Installer
         target.installerConfiguration.setValue(installerConfiguration);
+
+        target.format.setValue(format);
+    }
+
+    /**
+     * Returns true if an LSP4IJ before 0.31.0 stored the run configuration, with a copy of its debug adapter: its
+     * environment variables and its wait are those it runs with, also when they are the default ones, and not those of
+     * its debug adapter, until the migration ({@link DAPRunConfigurationMigration}) or its editor converts it.
+     *
+     * @return true if the run configuration has a copy of its debug adapter.
+     */
+    @ApiStatus.Internal
+    public boolean isCopyOfDebugAdapter() {
+        return format.getValue(this) == COPIES_DEBUG_ADAPTER;
+    }
+
+    /**
+     * Returns the format of the stored run configuration, for the serializer, which reads and writes the options
+     * through their getters and setters: use {@link #isCopyOfDebugAdapter()}.
+     *
+     * @return 0 for a copy of the debug adapter, 1 for a run configuration which refers to it.
+     */
+    @ApiStatus.Internal
+    public int getFormat() {
+        return format.getValue(this);
+    }
+
+    /**
+     * Sets the format of the stored run configuration, for the serializer: use {@link #setRefersToDebugAdapter()}.
+     *
+     * @param format 0 for a copy of the debug adapter, 1 for a run configuration which refers to it.
+     */
+    @ApiStatus.Internal
+    public void setFormat(int format) {
+        this.format.setValue(this, format);
+    }
+
+    /**
+     * Marks the run configuration as one whose own values override those of its debug adapter: a new one, or one which
+     * the migration examined, which it then doesn't examine again, so that an own value which equals the debug
+     * adapter's on purpose stays.
+     */
+    @ApiStatus.Internal
+    public void setRefersToDebugAdapter() {
+        format.setValue(this, REFERS_TO_DEBUG_ADAPTER);
+    }
+
+    /**
+     * Marks the run configuration as one which an LSP4IJ before 0.31.0 stored, with a copy of its debug adapter.
+     */
+    @TestOnly
+    public void setCopyOfDebugAdapter() {
+        format.setValue(this, COPIES_DEBUG_ADAPTER);
     }
 
     /**

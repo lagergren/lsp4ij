@@ -351,11 +351,12 @@ public abstract class DebugAdapterDescriptor implements DebuggableFile {
             }
         }
         if (options instanceof DAPRunConfigurationOptions dapOptions) {
-            // As the run configuration waits, else as its debug adapter does
+            // As the run configuration waits, else as its debug adapter does: read once, as the settings of the debug
+            // adapter may change meanwhile
             var wait = dapOptions.resolveDebugServerWait();
             return switch (wait.strategy()) {
                 case TIMEOUT -> new ServerReadyConfig(wait.connectTimeout());
-                case TRACE -> new ServerReadyConfig(dapOptions.getNetworkAddressExtractor());
+                case TRACE -> new ServerReadyConfig(dapOptions.getNetworkAddressExtractor(wait.readyPattern()));
                 default -> new ServerReadyConfig(0);
             };
         }
