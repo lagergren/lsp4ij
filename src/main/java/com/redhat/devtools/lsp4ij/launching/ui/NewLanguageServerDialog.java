@@ -32,6 +32,7 @@ import com.redhat.devtools.lsp4ij.internal.StringUtils;
 import com.redhat.devtools.lsp4ij.settings.UIConfiguration;
 import com.redhat.devtools.lsp4ij.templates.ServerMappingSettings;
 import com.redhat.devtools.lsp4ij.launching.templates.LanguageServerTemplate;
+import com.redhat.devtools.lsp4ij.launching.templates.LanguageServerTemplateBase;
 import com.redhat.devtools.lsp4ij.launching.templates.LanguageServerTemplateManager;
 import com.redhat.devtools.lsp4ij.server.definition.launching.TransportSupport;
 import com.redhat.devtools.lsp4ij.server.definition.launching.UserDefinedLanguageServerDefinition;
@@ -435,6 +436,9 @@ public class NewLanguageServerDialog extends DialogWrapper {
         definition.setTransport(this.languageServerPanel.getTransport());
         definition.setInputs(this.languageServerPanel.getInputs());
         definition.setInputValues(this.languageServerPanel.getInputValues());
+        // The values of the template, as it has them now, whatever the user changed in the dialog: a later update from
+        // the template merges what the template changed since with what the user changed (#2604)
+        definition.setTemplateBase(templateId != null ? LanguageServerTemplateBase.of(currentTemplate) : null);
         LanguageServersRegistry.getInstance().addServerDefinition(project, definition, mappingSettings);
     }
 
